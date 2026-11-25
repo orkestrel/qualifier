@@ -1,4 +1,4 @@
-import type { QuantitativeResult, ReasonRefusal } from '@orkestrel/reason'
+import type { CheckState, QuantitativeResult, ReasonRefusal } from '@orkestrel/reason'
 import type { Derivation } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
@@ -1652,6 +1652,112 @@ describe('Qualifier — what the review broke', () => {
 			trace: ['a'],
 			refusals: [{ cause: 'depth', depth: 1 }],
 		})
+	})
+
+	it.each<[string, ReadonlyArray<readonly [id: string, state: CheckState]>, readonly string[]]>([
+		[
+			'unmet, then met',
+			[
+				['a', 'unmet'],
+				['a', 'met'],
+			],
+			['a'],
+		],
+		[
+			'met, then unmet',
+			[
+				['a', 'met'],
+				['a', 'unmet'],
+			],
+			['a'],
+		],
+		[
+			'identically met',
+			[
+				['a', 'met'],
+				['a', 'met'],
+			],
+			['a'],
+		],
+		[
+			'identically unmet',
+			[
+				['a', 'unmet'],
+				['a', 'unmet'],
+			],
+			['a'],
+		],
+		[
+			'three times',
+			[
+				['a', 'unmet'],
+				['a', 'met'],
+				['a', 'unmet'],
+			],
+			['a'],
+		],
+		[
+			'unread, then met',
+			[
+				['a', 'unread'],
+				['a', 'met'],
+			],
+			['a'],
+		],
+		[
+			'beside another it repeats',
+			[
+				['b', 'met'],
+				['a', 'met'],
+				['b', 'met'],
+				['a', 'met'],
+			],
+			['b', 'a'],
+		],
+	])(
+		'an answer listing one rule %s is malformed, and neither entry answers',
+		(_name, entries, repeated) => {
+			const rules = entries.map(([id, state]) => {
+				const check = { check: createCheck('x', 'equals', 1), state, actual: 1 }
+				return { id, state, premises: [state], checks: [check] }
+			})
+			const definition = createQualificationDefinition('d', 'd', [createRulePass()], {
+				rulings: [
+					createRuling('a', 'gates', 'a', 'restriction'),
+					createRuling('s', 'gates', 'a', 'restriction', { scope: 'wind' }),
+				],
+			})
+			const refused = repeated.map((rule) => ({ cause: 'malformed', path: ['gates'], rule }))
+			const claims = [
+				[{}, []],
+				[
+					{ success: false, refusals: [{ cause: 'depth', depth: 1 }] },
+					[{ cause: 'depth', depth: 1, path: ['gates'] }],
+				],
+			] as const
+			for (const [overrides, own] of claims) {
+				const answer = buildLogicalAnswer({ ...overrides, rules })
+				const { result } = runQualification({ x: 1 }, definition, {
+					engine: createCannedEngine(answer),
+				})
+				expect(result.success).toBe(false)
+				expect(result.eligibility).toBe('referral')
+				expect(result.scopes).toEqual({})
+				expect(result.refusals).toEqual([...own, ...refused])
+				expect(result.findings.map(({ state, checks }) => [state, checks])).toEqual([
+					['unread', []],
+					['unread', []],
+				])
+			}
+		},
+	)
+
+	it('a real engine that skips validation answers a repeated authored id as malformed', () => {
+		const [rule] = createRulePass().rules
+		const pass = { ...createRulePass(), rules: [requireValue(rule), requireValue(rule)] }
+		const { result } = runQualification({ x: 1 }, createQualificationDefinition('d', 'd', [pass]))
+		expect(result.eligibility).toBe('referral')
+		expect(result.refusals).toContainEqual({ cause: 'malformed', path: ['gates'], rule: 'a' })
 	})
 
 	it('a failed answer keeps the rules it left unread or omitted without another refusal', () => {

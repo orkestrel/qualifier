@@ -41,6 +41,7 @@ import {
 	extractConclusions,
 	filterUniqueFaults,
 	collectConcluders,
+	findDuplicates,
 	findFieldShape,
 	formatField,
 	isReasonError,
@@ -412,7 +413,8 @@ export function findUnansweredRules(
  *
  * @remarks
  * A failure naming no refusal and no fault is `silent`. A success is `malformed` beside a refusal
- * or a fault, and at a value that is not finite, held in `actual`.
+ * or a fault, and at a value that is not finite, held in `actual`. Whatever verdict it claims, an
+ * answer is `malformed` for each rule it lists more than once, named in `rule`.
  *
  * @param result - The engine's answer
  * @returns The refusals, with no path of this package's
@@ -438,13 +440,18 @@ export function findUnansweredRules(
 export function collectAnswerRefusals(result: ReasonResult): readonly ReasonRefusal[] {
 	const { refusals, faults, success } = result
 	const named = refusals.length > 0 || faults.length > 0
-	if (!success) return named ? refusals : [{ cause: 'silent' }]
+	const repeated =
+		result.reasoning === 'logical'
+			? findDuplicates(result.rules).map((rule): ReasonRefusal => ({ cause: 'malformed', rule }))
+			: []
+	const silent: readonly ReasonRefusal[] = named ? [] : [{ cause: 'silent' }]
+	if (!success) return [...refusals, ...silent, ...repeated]
 	const beside: readonly ReasonRefusal[] = named ? [{ cause: 'malformed' }] : []
 	const valued: readonly ReasonRefusal[] =
 		result.reasoning === 'quantitative' && !isFiniteNumber(result.value)
 			? [{ cause: 'malformed', actual: result.value }]
 			: []
-	return [...refusals, ...beside, ...valued]
+	return [...refusals, ...beside, ...valued, ...repeated]
 }
 
 /**
@@ -486,15 +493,17 @@ export function collectPassRefusals(
 	if (result.reasoning !== pass.reasoning) {
 		return nestRefusals([...result.refusals, { cause: 'malformed' }], pass.id)
 	}
+	const refusals = collectAnswerRefusals(result)
+	// A rule the answer repeats is refused already.
+	const refused = new Set(
+		refusals.filter(({ cause }) => cause === 'malformed').map(({ rule }) => rule),
+	)
 	const unanswered =
 		result.success && pass.reasoning === 'logical' && result.reasoning === 'logical'
-			? findUnansweredRules(pass, result)
+			? findUnansweredRules(pass, result).filter((rule) => !refused.has(rule))
 			: []
 	return nestRefusals(
-		[
-			...collectAnswerRefusals(result),
-			...unanswered.map((rule): ReasonRefusal => ({ cause: 'malformed', rule })),
-		],
+		[...refusals, ...unanswered.map((rule): ReasonRefusal => ({ cause: 'malformed', rule }))],
 		pass.id,
 	)
 }
@@ -657,8 +666,9 @@ export function mergeQualificationContext(
  * @remarks
  * `state` is the state of the ruling's rule. A rule the result omits reads `unmet` when it is
  * disabled, which is authored, and `unread` otherwise, because a refused pass evaluated no rule.
- * `checks` are the rule result's own, empty for a rule the result omits. The message is split
- * against the subject.
+ * `checks` are the rule result's own, empty for a rule the result omits. A rule the result lists
+ * more than once reads `unread` with no checks, because no entry answers for it. The message is
+ * split against the subject.
  *
  * @param ruling - The authored ruling
  * @param pass - The pass the ruling's rule lives in
@@ -696,7 +706,9 @@ export function rulingToFinding(
 	result: LogicalResult,
 	subject: Subject,
 ): Finding {
-	const entry = result.rules.find((resolved) => resolved.id === ruling.rule)
+	const entries = result.rules.filter((resolved) => resolved.id === ruling.rule)
+	const repeated = entries.length > 1
+	const entry = repeated ? undefined : entries[0]
 	const rule = pass.reasoning === 'logical' ? findRule(pass, ruling.rule) : undefined
 	return {
 		id: ruling.id,
@@ -705,7 +717,7 @@ export function rulingToFinding(
 		effect: ruling.effect,
 		...(ruling.scope === undefined ? {} : { scope: ruling.scope }),
 		// A disabled rule is authored not to fire. Any other rule missing here was never evaluated.
-		state: entry?.state ?? (rule?.enabled === false ? 'unmet' : 'unread'),
+		state: entry?.state ?? (rule?.enabled === false && !repeated ? 'unmet' : 'unread'),
 		...(ruling.message === undefined ? {} : { message: splitMessage(ruling.message, subject) }),
 		checks: [...(entry?.checks ?? [])],
 	}

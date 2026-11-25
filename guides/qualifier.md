@@ -542,6 +542,7 @@ closed as a refusal that stops the run:
 | is no reason result, or is of another `reasoning`             | `malformed`                                 |
 | claims success beside a refusal or a fault                    | `malformed`                                 |
 | claims success beside an unread rule, or omits an enabled one | `malformed`, once for each, with its `rule` |
+| lists one rule more than once, whatever it claims             | `malformed`, once for each, with its `rule` |
 | claims success at a value that is not finite                  | `malformed`, with the value as its `actual` |
 | fails and names no refusal and no fault                       | `silent`                                    |
 
@@ -932,6 +933,7 @@ A qualification says what it found and why it refused in typed state, and `@orke
 - Check `success` and the global eligibility before reading an absent scope as eligible.
 - Call `findUnansweredRules` where code called `hasUnreadRule`. It also finds an enabled rule the result omits.
 - Expect an injected engine's answer that contradicts itself or its pass to read `referral` with a `malformed` refusal and to stop the run. Earlier releases settled a pass on a success of another reasoning, one that omitted an enabled rule, and one at a value that is not finite, and ran on past a success beside a fault.
+- Expect an answer that lists one rule more than once to be `malformed` with its `rule`, and a finding on that rule to read `unread` with no checks. Earlier releases took the first entry.
 - Expect a result to hold a copy of an injected engine's answer, read once. A member the answer's contract does not name is dropped from its refusals, its rules, and its checks.
 
 ## Tests
