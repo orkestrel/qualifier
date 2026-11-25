@@ -13,6 +13,7 @@ import type { AuditFault } from '@orkestrel/contract'
 import type { EmitterInterface } from '@orkestrel/emitter'
 import type {
 	ReasonInterface,
+	ReasonRefusal,
 	ReasonResult,
 	ReasonValidationResult,
 	Subject,
@@ -22,6 +23,7 @@ import { DEFAULT_QUALIFIER_VALIDATE } from './constants.js'
 import { QualifierError } from './errors.js'
 import {
 	assertSubject,
+	collectPassRefusals,
 	describeEmptyLogicalPasses,
 	describeMissingReferences,
 	describeReservedConclusions,
@@ -30,7 +32,6 @@ import {
 	deriveFindingEligibility,
 	deriveScopeEligibilities,
 	expandPassFaults,
-	hasUnreadRule,
 	mapEngineError,
 	mergeQualificationContext,
 	qualificationToRecord,
@@ -45,7 +46,7 @@ import {
 	isQualificationPass,
 	isRuling,
 } from './validators.js'
-import { describeFaults, isArray, isRecord, isString } from '@orkestrel/contract'
+import { isArray, isRecord, isString } from '@orkestrel/contract'
 import { Emitter } from '@orkestrel/emitter'
 import {
 	createLogicalReasoner,
@@ -74,7 +75,6 @@ export class Qualifier implements QualifierInterface {
 	readonly #engine: ReasonInterface
 	readonly #owned: boolean
 	readonly #validate: boolean
-	readonly #labels: Readonly<Record<string, string>> | undefined
 	readonly #door = createSubjectDoor()
 	readonly #valid = new WeakSet<QualificationDefinition>()
 	readonly #shaped = new WeakSet<QualificationDefinition>()
@@ -93,7 +93,6 @@ export class Qualifier implements QualifierInterface {
 				bail: false,
 			})
 		this.#validate = options?.validate ?? DEFAULT_QUALIFIER_VALIDATE
-		this.#labels = options?.labels
 	}
 
 	/**
@@ -125,7 +124,8 @@ export class Qualifier implements QualifierInterface {
 	 * `shape` on the definition admits the subject through a door first. An unscoped
 	 * restriction stops the remaining passes because no later finding can be more severe.
 	 * A pass left unread projects nothing and reads `referral`, and the run goes on, so a later
-	 * restriction can still outrank it. An error no fault can say stops the run.
+	 * restriction can still outrank it. A refusal stops the run, and so does an answer that
+	 * contradicts itself or its pass, which is refused as `malformed`.
 	 *
 	 * @param subject - The record to qualify
 	 * @param definition - The authored qualification definition
@@ -302,20 +302,19 @@ export class Qualifier implements QualifierInterface {
 				[],
 				[],
 				[],
-				[...admission.errors],
-				admission.faults,
+				[...admission.refusals],
+				[...admission.faults],
 				admission,
 			)
 		}
 		const steps: Array<{
 			readonly context: QualificationContext
 			readonly subject: Subject
-			readonly success: boolean
-		}> = [{ context: {}, subject: { ...admitted }, success: true }]
+		}> = [{ context: {}, subject: { ...admitted } }]
 		const findings: Finding[] = []
 		const derivations: Derivation[] = []
 		const trace: string[] = []
-		const errors: string[] = []
+		const refusals: ReasonRefusal[] = []
 		const faults: AuditFault[] = []
 		const unread = new Map<string, readonly AuditFault[]>()
 
@@ -328,72 +327,52 @@ export class Qualifier implements QualifierInterface {
 
 			// An injected engine answers through an interface, so its result is read, not trusted.
 			if (!isReasonResult(result)) {
-				errors.push(`${pass.id}: The engine returned a malformed result`)
-				steps.push({ ...previous, success: false })
+				refusals.push({ cause: 'malformed', path: [pass.id] })
 				break
 			}
 			trace.push(...result.trace.map((entry) => `${pass.id}: ${entry}`))
-			// A fault's own string is written once at the end, after a read of an unread pass has
-			// become what that pass could not read. What no fault can say stays here. `success` is
-			// the verdict, so one that says nothing, or a success beside an unread rule, is an error.
-			const said = new Set(result.faults.map((fault) => describeFaults([fault])))
-			const fatal = [
-				...result.errors.filter((entry) => !said.has(entry)),
-				...(!result.success && result.errors.length === 0
-					? ['The pass failed and said nothing']
-					: []),
-				...(result.success && hasUnreadRule(result)
-					? ['The pass succeeded beside an unread rule']
-					: []),
-			]
-			errors.push(...fatal.map((entry) => `${pass.id}: ${entry}`))
+			const refused = collectPassRefusals(pass, result)
+			refusals.push(...refused)
 			const leaves = expandPassFaults(result.faults, unread)
 			faults.push(...leaves)
 			if (leaves.length > 0) unread.set(pass.id, leaves)
 
-			if (result.reasoning === 'quantitative') {
+			if (pass.reasoning === 'quantitative' && result.reasoning === 'quantitative') {
 				const derivation = quantitativeResultToDerivation(pass.id, result)
 				derivations.push(derivation)
 				this.#emitter.emit('derive', derivation)
 			}
 
-			if (result.reasoning === 'logical') {
+			if (pass.reasoning === 'logical' && result.reasoning === 'logical') {
 				const rulings = (definition.rulings ?? []).filter((ruling) => ruling.pass === pass.id)
 				for (const ruling of rulings) {
-					const finding = rulingToFinding(ruling, pass, result, evaluated, this.#labels)
+					const finding = rulingToFinding(ruling, pass, result, evaluated)
 					findings.push(finding)
 					this.#emitter.emit('finding', finding)
 				}
 			}
 
 			// An unread pass projects nothing and the run goes on, so a later restriction can still
-			// outrank the referral it reads as. An error no fault can say stops the run.
-			const context =
-				result.success && fatal.length === 0
-					? mergeQualificationContext(
-							previous.context,
-							pass.id,
-							reasonResultToProjection(pass, result),
-						)
-					: previous.context
-			steps.push({
-				context,
-				subject: { ...admitted, ...qualificationToRecord(context) },
-				success: result.success && fatal.length === 0,
-			})
-
-			if (fatal.length > 0) break
+			// outrank the referral it reads as. A refusal stops the run.
+			if (refused.length > 0) break
 			if (deriveFindingEligibility(findings) === 'ineligible') break
+			const context = result.success
+				? mergeQualificationContext(
+						previous.context,
+						pass.id,
+						reasonResultToProjection(pass, result),
+					)
+				: previous.context
+			steps.push({ context, subject: { ...admitted, ...qualificationToRecord(context) } })
 		}
 
-		const leaves = filterUniqueFaults(faults)
 		return this.#finish(
 			definition,
 			findings,
 			derivations,
 			trace,
-			[...errors, ...leaves.map((fault) => describeFaults([fault]))],
-			leaves,
+			refusals,
+			filterUniqueFaults(faults),
 			admission,
 		)
 	}
@@ -403,11 +382,11 @@ export class Qualifier implements QualifierInterface {
 		findings: readonly Finding[],
 		derivations: readonly Derivation[],
 		trace: readonly string[],
-		errors: readonly string[],
+		refusals: readonly ReasonRefusal[],
 		faults: readonly AuditFault[],
 		admission: SubjectAdmission,
 	): QualificationResult {
-		const success = errors.length === 0
+		const success = refusals.length === 0 && faults.length === 0
 		const qualification: QualificationResult = Object.freeze({
 			id: definition.id,
 			name: definition.name,
@@ -417,7 +396,7 @@ export class Qualifier implements QualifierInterface {
 			derivations: Object.freeze(derivations),
 			success,
 			trace: Object.freeze(trace),
-			errors: Object.freeze(errors),
+			refusals: Object.freeze(refusals),
 			faults: Object.freeze(faults),
 			repairs: Object.freeze([...admission.repairs]),
 			defaulted: Object.freeze([...admission.defaulted]),

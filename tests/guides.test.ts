@@ -55,7 +55,8 @@ await new GuideCommand({
 		createStaticFactor,
 		createTransform,
 	} = await import('@orkestrel/reason')
-	const { createQualificationDefinition, createQualifier, createRuling } = await import('@src/core')
+	const { createQualificationDefinition, createQualifier, createRuling, splitMessage } =
+		await import('@src/core')
 	const { requireValue } = await import('@orkestrel/test')
 	const { describe, expect, it } = await import('vitest')
 	const sources = createSourceManager({ files, modules: MODULES })
@@ -233,13 +234,22 @@ await new GuideCommand({
 			const result = qualifier.qualify({ id: 'risk-1', licensed: false }, definition)
 
 			expect(result.eligibility).toBe('ineligible')
-			expect(result.findings[0]?.message).toBe('A license is required')
+			expect(result.findings[0]?.message).toEqual(['A license is required'])
 			expect(result.derivations).toEqual([])
 			expect(guideText).toContain("result.eligibility // 'ineligible'")
-			expect(guideText).toContain("result.findings[0]?.message // 'A license is required'")
+			expect(guideText).toContain("result.findings[0]?.message // ['A license is required']")
 			expect(guideText).toContain('result.derivations // [] — no quantitative pass ran')
 
 			qualifier.destroy()
+		})
+
+		it('returns what the Messages fence claims', () => {
+			expect(
+				splitMessage('Cap is {{ qualification.cap }}', { qualification: { cap: 5010 } }),
+			).toEqual(['Cap is ', { field: ['qualification', 'cap'], actual: 5010 }])
+			expect(guideText).toContain(
+				"// ['Cap is ', { field: ['qualification', 'cap'], actual: 5010 }]",
+			)
 		})
 
 		it('returns what the Patterns fence claims', () => {

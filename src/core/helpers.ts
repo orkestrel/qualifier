@@ -3,7 +3,7 @@ import type {
 	Derivation,
 	Eligibility,
 	Finding,
-	Premise,
+	MessageSlot,
 	QualificationContext,
 	QualificationDefinition,
 	QualificationPass,
@@ -12,14 +12,12 @@ import type {
 	Ruling,
 } from './types.js'
 import type {
-	Check,
-	CheckResult,
 	LogicalDefinition,
 	LogicalResult,
 	QuantitativeResult,
+	ReasonRefusal,
 	ReasonResult,
 	Rule,
-	RuleResult,
 	ShapeScan,
 	Subject,
 } from '@orkestrel/reason'
@@ -30,7 +28,14 @@ import {
 	QUALIFICATION_KEY,
 } from './constants.js'
 import { QualifierError } from './errors.js'
-import { isArray, isError, isFiniteNumber, isRecord, resolveField } from '@orkestrel/contract'
+import {
+	isArray,
+	isError,
+	isFiniteNumber,
+	isRecord,
+	isString,
+	resolveField,
+} from '@orkestrel/contract'
 import {
 	extractAtoms,
 	extractConclusions,
@@ -38,44 +43,63 @@ import {
 	collectConcluders,
 	findFieldShape,
 	formatField,
-	isBounds,
 	isReasonError,
+	nestRefusals,
+	projectCheck,
+	projectRefusal,
 	projectValue,
 	scanShapeReads,
 } from '@orkestrel/reason'
 
 /**
- * Interpolates `{{dotted.path}}` tokens in a message template against a subject.
+ * Splits a message template at its `{{dotted.path}}` tokens, reading each from a subject.
  *
  * @remarks
- * Each token is split on `.` into a `FieldPath` array and resolved with
- * `resolveField` (a plain string field is one key, never dot-split — the split
- * here is the token-to-path bridge). A finite number renders with `en-US`
- * thousand grouping (`5010` → `5,010`); any other resolved value String-coerces.
- * An unresolved path renders as the empty string.
+ * The text between tokens stays as authored, and an empty text is left out. Each token becomes a
+ * {@link MessageSlot} whose `field` is the token's path as an array of keys and whose `actual` is
+ * the raw value there, `undefined` for an absent one. Nothing is formatted.
  *
  * @param template - The message template carrying `{{dotted.path}}` tokens
  * @param subject - The record tokens resolve against
- * @returns The template with every token replaced
+ * @returns The authored texts and the slots, in order
  *
  * @example
  * ```ts
- * import { interpolateMessage } from '@orkestrel/qualifier'
+ * import { splitMessage } from '@orkestrel/qualifier'
  *
- * interpolateMessage('Limit is {{limit}}', { limit: 5010 }) // 'Limit is 5,010'
- * interpolateMessage('Missing {{gone}}', {})                // 'Missing '
+ * splitMessage('Limit is {{limit}}', { limit: 5010 })
+ * // ['Limit is ', { field: ['limit'], actual: 5010 }]
  * ```
  */
-export function interpolateMessage(
+export function splitMessage(
 	template: string,
 	subject: Readonly<Record<string, unknown>>,
-): string {
-	return template.replace(MESSAGE_TOKEN, (_match, path: string) => {
-		const value = resolveField(subject, path.split('.'))
-		if (value === undefined) return ''
-		if (isFiniteNumber(value)) return value.toLocaleString('en-US')
-		return String(value)
-	})
+): ReadonlyArray<string | MessageSlot> {
+	// The pattern's one group puts each token's path at an odd index.
+	return template
+		.split(MESSAGE_TOKEN)
+		.flatMap((part, index): ReadonlyArray<string | MessageSlot> => {
+			if (index % 2 === 0) return part === '' ? [] : [part]
+			const field = part.split('.')
+			return [{ field, actual: resolveField(subject, field) }]
+		})
+}
+
+/**
+ * Projects a slot's `actual` to JSON on its own budget, as `undefined` when it has no JSON form.
+ *
+ * @param slot - The slot
+ * @returns The slot, its `actual` JSON or `undefined`
+ *
+ * @example
+ * ```ts
+ * import { projectMessageSlot } from '@orkestrel/qualifier'
+ *
+ * projectMessageSlot({ field: ['limit'], actual: Number.NaN }) // { field: ['limit'], actual: null }
+ * ```
+ */
+export function projectMessageSlot(slot: MessageSlot): MessageSlot {
+	return { field: slot.field, actual: projectValue(slot.actual) }
 }
 
 /**
@@ -93,199 +117,6 @@ export function interpolateMessage(
  */
 export function findMessageTokens(template: string): readonly string[] {
 	return [...template.matchAll(MESSAGE_TOKEN)].map((match) => match[1] ?? '')
-}
-
-/**
- * Renders a {@link Premise} comparison as a display-neutral verb phrase.
- *
- * @param comparison - The comparison to describe
- * @returns A display-neutral phrase
- *
- * @example
- * ```ts
- * import { renderComparison } from '@orkestrel/qualifier'
- *
- * renderComparison('above') // 'is more than'
- * ```
- */
-export function renderComparison(comparison: NonNullable<Premise['comparison']>): string {
-	switch (comparison) {
-		case 'equals':
-			return 'is'
-		case 'not':
-			return 'is not'
-		case 'above':
-			return 'is more than'
-		case 'below':
-			return 'is less than'
-		case 'from':
-			return 'is at least'
-		case 'to':
-			return 'is at most'
-		case 'any':
-			return 'is any of'
-		case 'none':
-			return 'is none of'
-		case 'between':
-			return 'is between'
-		case 'outside':
-			return 'is outside'
-	}
-}
-
-/**
- * Renders a structured or scalar expected value display-neutrally.
- *
- * @remarks
- * An array renders as its elements, each `String`-coerced, joined with `', '`.
- * A reason `Bounds`-shaped record (the `between` / `outside` expected value)
- * renders its present sides joined with the word `and`; an absent side is
- * omitted. A finite number and everything else fall back to plain `String()` —
- * a finite number is not grouped here (grouping is {@link interpolateMessage}'s
- * message-token-only behavior).
- *
- * @param value - The value to render
- * @returns A display-neutral rendering
- *
- * @example
- * ```ts
- * import { renderValue } from '@orkestrel/qualifier'
- *
- * renderValue([18, 25, 40]) // '18, 25, 40'
- * renderValue({ minimum: 18, maximum: 65 }) // '18 and 65'
- * renderValue(42) // '42'
- * ```
- */
-export function renderValue(value: unknown): string {
-	if (isArray(value)) return value.map((entry) => String(entry)).join(', ')
-	if (isBounds(value)) {
-		const sides: string[] = []
-		if (value.minimum !== undefined) sides.push(String(value.minimum))
-		if (value.maximum !== undefined) sides.push(String(value.maximum))
-		return sides.join(' and ')
-	}
-	return String(value)
-}
-
-/**
- * Renders one {@link Premise} into a display-neutral sentence.
- *
- * @remarks
- * The checked form renders only when `field` and `comparison` are both
- * present, and `description` then goes unused; a premise missing either half
- * of the checked pair renders as described instead.
- *
- * @param entry - The premise to render
- * @param labels - Optional field-to-label overrides, keyed by dot-joined field
- * @returns A display-neutral sentence
- *
- * @example
- * ```ts
- * import { renderPremise } from '@orkestrel/qualifier'
- *
- * renderPremise({ field: 'age', comparison: 'above', expected: 18, actual: 25, state: 'met' })
- * // 'age is more than 18 → met'
- *
- * renderPremise({ description: 'Applicant is enrolled', state: 'met' })
- * // 'Applicant is enrolled → met'
- * ```
- */
-export function renderPremise(entry: Premise, labels?: Readonly<Record<string, string>>): string {
-	const status = entry.state === 'met' ? 'met' : entry.state === 'unmet' ? 'not met' : 'unknown'
-	if (entry.field === undefined || entry.comparison === undefined) {
-		return `${entry.description ?? 'Premise'} → ${status}`
-	}
-	const field = formatField(entry.field)
-	const label = labels?.[field] ?? entry.label ?? field
-	const expected = entry.expected === undefined ? '' : ` ${renderValue(entry.expected)}`
-	return `${label} ${renderComparison(entry.comparison)}${expected} → ${status}`
-}
-
-/**
- * Builds a {@link Premise} from an authored {@link Check} and its evaluated
- * `CheckResult`.
- *
- * @param check - The authored check
- * @param result - The evaluated check result carrying the resolved `actual` and `state`
- * @param labels - Optional field-to-label overrides, keyed by dot-joined field
- * @returns A fresh premise
- *
- * @example
- * ```ts
- * import { checkToPremise } from '@orkestrel/qualifier'
- * import { createCheck } from '@orkestrel/reason'
- *
- * const authored = createCheck('age', 'above', 18)
- * checkToPremise(authored, { field: 'age', actual: 25, state: 'met' })
- * // { field: 'age', comparison: 'above', expected: 18, actual: 25, state: 'met' }
- * ```
- */
-export function checkToPremise(
-	check: Check,
-	result: CheckResult,
-	labels?: Readonly<Record<string, string>>,
-): Premise {
-	const field = formatField(check.field)
-	return {
-		field: check.field,
-		...(labels?.[field] === undefined ? {} : { label: labels[field] }),
-		comparison: check.operator,
-		expected: check.value,
-		actual: result.actual,
-		state: result.state,
-	}
-}
-
-/**
- * Builds rich premises for one fired {@link Rule} by walking its premise atoms
- * and reading each from what the rule read.
- *
- * @remarks
- * Each authored premise expression is flattened to its atom leaves through `extractAtoms`,
- * which lines up with the `checks` the rule result carries, so a premise cannot disagree with
- * the pass. A rule with no result never ran, so its premises carry no `state` or `actual`.
- *
- * @param rule - The authored rule
- * @param resolved - The rule's result, absent when it never ran
- * @param labels - Optional field-to-label overrides, keyed by dot-joined field
- * @returns A fresh, ordered list of rich premises
- *
- * @example
- * ```ts
- * import { ruleToPremises } from '@orkestrel/qualifier'
- * import { createAtom, createRule } from '@orkestrel/reason'
- *
- * const rule = createRule('licensed', [createAtom('licensed', 'equals', false)], createAtom('blocked', 'equals', true))
- * const resolved = {
- *   id: 'licensed',
- *   state: 'met' as const,
- *   premises: ['met' as const],
- *   checks: [{ field: 'licensed', state: 'met' as const, actual: false }],
- * }
- * ruleToPremises(rule, resolved)[0]?.state // 'met'
- * ```
- */
-export function ruleToPremises(
-	rule: Rule,
-	resolved: RuleResult | undefined,
-	labels?: Readonly<Record<string, string>>,
-): readonly Premise[] {
-	return rule.premises
-		.flatMap((premise) => extractAtoms(premise))
-		.map((atom, index) => {
-			const read = resolved?.checks[index]
-			if (read !== undefined) return checkToPremise(atom.check, read, labels)
-			const {
-				state: _state,
-				actual: _actual,
-				...unrun
-			} = checkToPremise(
-				atom.check,
-				{ field: atom.check.field, state: 'unread', actual: undefined },
-				labels,
-			)
-			return unrun
-		})
 }
 
 /**
@@ -339,7 +170,10 @@ export function findRule(definition: LogicalDefinition, id: string): Rule | unde
  *   count: 1,
  *   success: true,
  *   trace: [],
- *   errors: [],
+ *   refusals: [],
+ *   faults: [],
+ *   repairs: [],
+ *   defaulted: [],
  * }
  * reasonResultToProjection(cap, result) // 500000
  * ```
@@ -523,32 +357,105 @@ export function describeReservedConclusions(
 }
 
 /**
- * Determines whether a logical result holds a rule left unread.
+ * Finds each rule a logical result does not answer: one it left unread, and an enabled one it
+ * omits.
  *
- * @param result - The result of a pass
- * @returns True when a logical result holds such a rule; false otherwise
+ * @param definition - The logical pass
+ * @param result - The result of the pass
+ * @returns The rule ids, each once, the unread ones first
  *
  * @example
  * ```ts
- * import { hasUnreadRule } from '@orkestrel/qualifier'
+ * import { findUnansweredRules } from '@orkestrel/qualifier'
+ * import { createAtom, createLogicalDefinition, createRule } from '@orkestrel/reason'
  *
- * const rule = { id: 'r', state: 'unread' as const, premises: [], checks: [] }
- * hasUnreadRule({
+ * const gates = createLogicalDefinition('gates', 'Gates', [
+ *   createRule('licensed', [createAtom('licensed', 'equals', false)], createAtom('blocked', 'equals', true)),
+ * ])
+ * findUnansweredRules(gates, {
  *   reasoning: 'logical',
- *   conclusion: 'unread',
- *   rules: [rule],
+ *   conclusion: 'unmet',
+ *   rules: [],
  *   count: 0,
- *   success: false,
+ *   success: true,
  *   trace: [],
- *   errors: [],
+ *   refusals: [],
  *   faults: [],
  *   repairs: [],
  *   defaulted: [],
- * }) // true
+ * }) // ['licensed']
  * ```
  */
-export function hasUnreadRule(result: ReasonResult): boolean {
-	return result.reasoning === 'logical' && result.rules.some((rule) => rule.state === 'unread')
+export function findUnansweredRules(
+	definition: LogicalDefinition,
+	result: LogicalResult,
+): readonly string[] {
+	const answered = new Set(result.rules.map((rule) => rule.id))
+	return [
+		...new Set([
+			...result.rules.filter((rule) => rule.state === 'unread').map((rule) => rule.id),
+			...definition.rules
+				.filter((rule) => rule.enabled !== false && !answered.has(rule.id))
+				.map((rule) => rule.id),
+		]),
+	]
+}
+
+/**
+ * Collects why a pass refused: the engine's own refusals under the pass id, and what its answer
+ * leaves out or contradicts.
+ *
+ * @remarks
+ * An injected engine answers through an interface, so its verdict is checked against the rest of
+ * its answer. An answer of another reasoning is `malformed`. A failure naming no refusal and no
+ * fault is `silent`. A success is `malformed` beside a refusal or a fault, for each rule it does
+ * not answer, named in `rule`, and for a value that is not finite, held in `actual`.
+ *
+ * @param pass - The pass the engine ran
+ * @param result - The engine's answer
+ * @returns The refusals, each with the pass id at the head of its `path`
+ *
+ * @example
+ * ```ts
+ * import { collectPassRefusals } from '@orkestrel/qualifier'
+ * import { createQuantitativeDefinition } from '@orkestrel/reason'
+ *
+ * collectPassRefusals(createQuantitativeDefinition('cap', 'Cap', []), {
+ *   reasoning: 'quantitative',
+ *   value: 0,
+ *   groups: [],
+ *   count: 0,
+ *   success: false,
+ *   trace: [],
+ *   refusals: [],
+ *   faults: [],
+ *   repairs: [],
+ *   defaulted: [],
+ * }) // [{ cause: 'silent', path: ['cap'] }]
+ * ```
+ */
+export function collectPassRefusals(
+	pass: QualificationPass,
+	result: ReasonResult,
+): readonly ReasonRefusal[] {
+	const path = [pass.id]
+	const own = nestRefusals(result.refusals, pass.id)
+	const named = own.length > 0 || result.faults.length > 0
+	if (result.reasoning !== pass.reasoning) return [...own, { cause: 'malformed', path }]
+	if (!result.success) return named ? own : [{ cause: 'silent', path }]
+	const contradictions: ReadonlyArray<Pick<ReasonRefusal, 'actual' | 'rule'>> = [
+		...(named ? [{}] : []),
+		...(pass.reasoning === 'logical' && result.reasoning === 'logical'
+			? findUnansweredRules(pass, result).map((rule) => ({ rule }))
+			: []),
+		...(result.reasoning === 'quantitative' && !isFiniteNumber(result.value)
+			? [{ actual: result.value }]
+			: []),
+	]
+	return [
+		...own,
+		...contradictions.map((held): ReasonRefusal => ({ cause: 'malformed', path, ...held })),
+	]
 }
 
 /**
@@ -587,8 +494,9 @@ export function describeUnknownTokens(definition: QualificationDefinition): read
  * Projects a result to the JSON its contract reads.
  *
  * @remarks
- * A premise's `actual` holds whatever the subject held and a derivation's `value` may be `NaN`,
- * so a result crosses a boundary as this projection, each `actual` on its own budget.
+ * A check's, a slot's, and a refusal's `actual` holds whatever the run read, and a derivation's
+ * `value` may be `NaN`, so a result crosses a boundary as this projection, each `actual` on its
+ * own budget.
  *
  * @param result - The qualification result
  * @returns Its JSON projection, which `qualificationResultContract` admits
@@ -606,12 +514,23 @@ export function describeUnknownTokens(definition: QualificationDefinition): read
 export function projectQualificationResult(result: QualificationResult): JSONValue | undefined {
 	const findings = result.findings.map((finding) => ({
 		...finding,
-		premises: finding.premises.map((premise) => ({
-			...premise,
-			actual: projectValue(premise.actual),
-		})),
+		...(finding.message === undefined
+			? {}
+			: {
+					message: finding.message.map((part) =>
+						isString(part) ? part : projectMessageSlot(part),
+					),
+				}),
+		checks: finding.checks.map((check) => projectCheck(check)),
 	}))
-	return projectValue({ ...result, findings }, new Set(), { left: Number.POSITIVE_INFINITY })
+	const derivations = result.derivations.map((derivation) => ({
+		...derivation,
+		refusals: derivation.refusals.map((refusal) => projectRefusal(refusal)),
+	}))
+	const refusals = result.refusals.map((refusal) => projectRefusal(refusal))
+	return projectValue({ ...result, findings, derivations, refusals }, new Set(), {
+		left: Number.POSITIVE_INFINITY,
+	})
 }
 
 /**
@@ -625,9 +544,9 @@ export function projectQualificationResult(result: QualificationResult): JSONVal
  * ```ts
  * import { quantitativeResultToDerivation } from '@orkestrel/qualifier'
  *
- * const result = { reasoning: 'quantitative' as const, value: 500_000, groups: [], count: 1, success: true, trace: ['cap: 500000'], errors: [] }
+ * const result = { reasoning: 'quantitative' as const, value: 500_000, groups: [], count: 1, success: true, trace: ['cap: 500000'], refusals: [], faults: [], repairs: [], defaulted: [] }
  * quantitativeResultToDerivation('cap', result)
- * // { id: 'cap', value: 500000, success: true, trace: ['cap: 500000'], errors: [] }
+ * // { id: 'cap', value: 500000, success: true, trace: ['cap: 500000'], refusals: [], faults: [] }
  * ```
  */
 export function quantitativeResultToDerivation(id: string, result: QuantitativeResult): Derivation {
@@ -636,7 +555,8 @@ export function quantitativeResultToDerivation(id: string, result: QuantitativeR
 		value: result.value,
 		success: result.success,
 		trace: [...result.trace],
-		errors: [...result.errors],
+		refusals: [...result.refusals],
+		faults: [...result.faults],
 	}
 }
 
@@ -690,13 +610,13 @@ export function mergeQualificationContext(
  * @remarks
  * `state` is the state of the ruling's rule. A rule the result omits reads `unmet` when it is
  * disabled, which is authored, and `unread` otherwise, because a refused pass evaluated no rule.
- * Premises come from what the rule read. The message interpolates against the subject.
+ * `checks` are the rule result's own, empty for a rule the result omits. The message is split
+ * against the subject.
  *
  * @param ruling - The authored ruling
  * @param pass - The pass the ruling's rule lives in
  * @param result - The pass's evaluated logical result
  * @param subject - The pre-projection subject snapshot the pass evaluated
- * @param labels - Optional field-to-label overrides, keyed by dot-joined field
  * @returns A fresh finding
  *
  * @example
@@ -715,7 +635,7 @@ export function mergeQualificationContext(
  *   count: 1,
  *   success: true,
  *   trace: [],
- *   errors: [],
+ *   refusals: [],
  *   faults: [],
  *   repairs: [],
  *   defaulted: [],
@@ -728,11 +648,9 @@ export function rulingToFinding(
 	pass: QualificationPass,
 	result: LogicalResult,
 	subject: Subject,
-	labels?: Readonly<Record<string, string>>,
 ): Finding {
 	const entry = result.rules.find((resolved) => resolved.id === ruling.rule)
 	const rule = pass.reasoning === 'logical' ? findRule(pass, ruling.rule) : undefined
-	const premises = rule === undefined ? [] : ruleToPremises(rule, entry, labels)
 	return {
 		id: ruling.id,
 		pass: ruling.pass,
@@ -741,10 +659,8 @@ export function rulingToFinding(
 		...(ruling.scope === undefined ? {} : { scope: ruling.scope }),
 		// A disabled rule is authored not to fire. Any other rule missing here was never evaluated.
 		state: entry?.state ?? (rule?.enabled === false ? 'unmet' : 'unread'),
-		...(ruling.message === undefined
-			? {}
-			: { message: interpolateMessage(ruling.message, subject) }),
-		premises,
+		...(ruling.message === undefined ? {} : { message: splitMessage(ruling.message, subject) }),
+		checks: [...(entry?.checks ?? [])],
 	}
 }
 
@@ -765,7 +681,7 @@ export function rulingToFinding(
  * ```ts
  * import { deriveFindingEligibility } from '@orkestrel/qualifier'
  *
- * const finding = { id: 'license', pass: 'gates', rule: 'licensed', effect: 'restriction' as const, state: 'met' as const, premises: [] }
+ * const finding = { id: 'license', pass: 'gates', rule: 'licensed', effect: 'restriction' as const, state: 'met' as const, checks: [] }
  * deriveFindingEligibility([finding]) // 'ineligible'
  * ```
  */
@@ -815,7 +731,7 @@ export function combineEligibilities(eligibilities: readonly Eligibility[]): Eli
  * ```ts
  * import { deriveScopeEligibilities } from '@orkestrel/qualifier'
  *
- * const finding = { id: 'coastal', pass: 'wind', rule: 'coastal', effect: 'restriction' as const, scope: 'wind', state: 'met' as const, premises: [] }
+ * const finding = { id: 'coastal', pass: 'wind', rule: 'coastal', effect: 'restriction' as const, scope: 'wind', state: 'met' as const, checks: [] }
  * deriveScopeEligibilities([finding]) // { wind: 'ineligible' }
  * ```
  */

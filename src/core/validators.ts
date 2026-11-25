@@ -2,7 +2,7 @@ import type {
 	Derivation,
 	Eligibility,
 	Finding,
-	Premise,
+	MessageSlot,
 	QualificationDefinition,
 	QualificationPass,
 	QualificationResult,
@@ -19,16 +19,18 @@ import {
 	literalOf,
 	objectOf,
 	recordOf,
+	unionOf,
 	whereOf,
 } from '@orkestrel/contract'
 import { ELIGIBILITIES, QUALIFICATION_EFFECTS } from './constants.js'
 import {
+	isCheckResult,
 	isCheckState,
-	isComparison,
 	isContractShape,
 	isFieldPath,
 	isLogicalDefinition,
 	isQuantitativeDefinition,
+	isReasonRefusal,
 } from '@orkestrel/reason'
 
 /**
@@ -76,28 +78,27 @@ export function isEligibilityRecord(
 }
 
 /**
- * Determines whether a value is an open result-side {@link Premise}.
+ * Determines whether a value is an open result-side {@link MessageSlot}.
  *
  * @remarks
- * The optional `field`, `label`, `description`, `comparison`, and `met` members are checked
- * when they are defined. `expected` is unchecked and may be absent or contain any value
- * because its published type is `unknown`. `actual` is unchecked and may be absent or contain
- * any value for the same reason. Unknown members are admitted, because an open result admits
+ * `field` is checked. `actual` must be present and may hold anything, and is never read, because
+ * its published type is `unknown`. Unknown members are admitted, because an open result admits
  * what the published contract does not name.
  *
  * @param value - The value to test
- * @returns True if every checked premise member follows its published type; false otherwise
+ * @returns True if the slot names a field and carries a value; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isMessageSlot } from '@orkestrel/qualifier'
+ *
+ * isMessageSlot({ field: ['age'], actual: undefined }) // true
+ * isMessageSlot({ field: ['age'] })                    // false
+ * ```
  */
-export function isPremise(value: unknown): value is Premise {
-	return objectOf(
-		{
-			field: isFieldPath,
-			label: isString,
-			description: isString,
-			comparison: isComparison,
-			state: isCheckState,
-		},
-		['field', 'label', 'description', 'comparison', 'state'],
+export function isMessageSlot(value: unknown): value is MessageSlot {
+	return whereOf(objectOf({ field: isFieldPath }), (slot): slot is MessageSlot =>
+		Reflect.has(slot, 'actual'),
 	)(value)
 }
 
@@ -105,10 +106,10 @@ export function isPremise(value: unknown): value is Premise {
  * Determines whether a value is an open result-side {@link Finding}.
  *
  * @remarks
- * Every published member is checked, including each nested {@link Premise}. Optional `scope`
- * and `message` members may be absent or `undefined`; a present defined value must be a
- * string. Unknown members are admitted, because a foreign result implementation may add them
- * without changing the published contract.
+ * Every published member is checked, including each nested {@link MessageSlot} and check result.
+ * Optional `scope` and `message` members may be absent or `undefined`; a present defined value is
+ * checked in full. Unknown members are admitted, because a foreign result implementation may add
+ * them without changing the published contract.
  *
  * @param value - The value to test
  * @returns True if every published finding member is valid; false otherwise
@@ -122,8 +123,8 @@ export function isFinding(value: unknown): value is Finding {
 			effect: isQualificationEffect,
 			scope: isString,
 			state: isCheckState,
-			message: isString,
-			premises: arrayOf(isPremise),
+			message: arrayOf(unionOf(isString, isMessageSlot)),
+			checks: arrayOf(isCheckResult),
 		},
 		['scope', 'message'],
 	)(value)
@@ -134,9 +135,8 @@ export function isFinding(value: unknown): value is Finding {
  *
  * @remarks
  * Every published member is checked: `value` follows the published `number` type, including
- * `NaN` and the infinities, and `trace` and `errors` hold strings. Unknown members are
- * admitted, because a foreign result implementation may add them without changing the
- * published contract.
+ * `NaN` and the infinities. Unknown members are admitted, because a foreign result
+ * implementation may add them without changing the published contract.
  *
  * @param value - The value to test
  * @returns True if every published derivation member is valid; false otherwise
@@ -147,7 +147,8 @@ export function isDerivation(value: unknown): value is Derivation {
 		value: isNumber,
 		success: isBoolean,
 		trace: arrayOf(isString),
-		errors: arrayOf(isString),
+		refusals: arrayOf(isReasonRefusal),
+		faults: arrayOf(isAuditFault),
 	})(value)
 }
 
@@ -174,7 +175,7 @@ export function isQualificationResult(value: unknown): value is QualificationRes
 		derivations: arrayOf(isDerivation),
 		success: isBoolean,
 		trace: arrayOf(isString),
-		errors: arrayOf(isString),
+		refusals: arrayOf(isReasonRefusal),
 		faults: arrayOf(isAuditFault),
 		repairs: arrayOf(isAuditFault),
 		defaulted: arrayOf(isFieldPath),

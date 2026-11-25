@@ -1,11 +1,23 @@
 import type { FieldPath } from '@orkestrel/contract'
-import type { Finding, QualificationDefinition, QualificationPass } from '@src/core'
 import type {
+	Finding,
+	QualificationDefinition,
+	QualificationPass,
+	QualificationResult,
+	QualifierOptions,
+} from '@src/core'
+import type {
+	Comparison,
 	Definition,
+	Factor,
+	LogicalDefinition,
+	LogicalResult,
+	QuantitativeDefinition,
 	QuantitativeResult,
 	ReasonEventMap,
 	ReasonInterface,
 	ReasonOptions,
+	ReasonRefusalCause,
 	ReasonResult,
 	ReasonValidationResult,
 	Subject,
@@ -16,7 +28,18 @@ import {
 	isQualificationDefinition,
 	QUALIFICATION_KEY,
 } from '@src/core'
-import { createContract, isObject } from '@orkestrel/contract'
+import {
+	booleanShape,
+	createContract,
+	isArray,
+	isObject,
+	isRecord,
+	isString,
+	literalShape,
+	numberShape,
+	objectShape,
+	optionalShape,
+} from '@orkestrel/contract'
 import { projectValue } from '@orkestrel/reason'
 import {
 	createQualificationDefinitionContract,
@@ -25,28 +48,38 @@ import {
 	isQualificationResult,
 	projectQualificationResult,
 	rulingShape,
-	premiseShape,
+	messageSlotShape,
 	findingShape,
 	derivationShape,
 	isRuling,
-	isPremise,
+	isMessageSlot,
 	isFinding,
 	isDerivation,
+	ELIGIBILITIES,
+	QUALIFICATION_EFFECTS,
 } from '@src/core'
 import { Emitter } from '@orkestrel/emitter'
 import { createRecorder } from '@orkestrel/test'
 import {
+	CHECK_STATES,
 	createAtom,
+	createCheck,
+	createCompound,
 	createFactorGroup,
 	createFieldFactor,
 	createLogicalDefinition,
+	createLogicalReasoner,
+	createLookupFactor,
 	createQuantitativeDefinition,
+	createQuantitativeReasoner,
+	createReason,
 	createRule,
 	createStaticFactor,
 	createTransform,
 	extractAtoms,
 	isLogicalDefinition,
 	Reason,
+	REASON_REFUSAL_CAUSES,
 } from '@orkestrel/reason'
 
 /** Builds the standing guard/contract table from real qualification outcomes. */
@@ -81,10 +114,10 @@ export function buildQualifierContractCases() {
 		].map((row) => ({ ...row, direction: 'producer implies wire after projection', negative: {} })),
 		members: [
 			{
-				name: 'premise',
-				wire: createContract(premiseShape),
-				guard: isPremise,
-				positive: { field: 'x', actual: NaN },
+				name: 'message slot',
+				wire: createContract(messageSlotShape),
+				guard: isMessageSlot,
+				positive: { field: ['x'], actual: NaN },
 			},
 			{
 				name: 'finding',
@@ -96,13 +129,22 @@ export function buildQualifierContractCases() {
 					rule: 'r',
 					effect: 'restriction',
 					state: 'met',
+					message: ['Reads ', { field: ['x'], actual: undefined }],
+					checks: [{ check: createCheck('x', 'above', 1), state: 'unread', actual: NaN }],
 				}),
 			},
 			{
 				name: 'derivation',
 				wire: createContract(derivationShape),
 				guard: isDerivation,
-				positive: { id: 'p', value: NaN, success: false, trace: [], errors: ['unread'] },
+				positive: {
+					id: 'p',
+					value: NaN,
+					success: false,
+					trace: [],
+					refusals: [{ cause: 'value', factor: 'f', actual: NaN }],
+					faults: [{ reason: 'missing', path: 'x', expected: 'number' }],
+				},
 			},
 		].map((row) => ({
 			...row,
@@ -156,7 +198,43 @@ export function buildFinding(
 	overrides: Partial<Finding> & Pick<Finding, 'id' | 'pass' | 'rule' | 'effect' | 'state'>,
 ): Finding {
 	return {
-		premises: [],
+		checks: [],
+		...overrides,
+	}
+}
+
+/** Builds a settled logical answer whose rule `a` is unmet, with the members a case gives. */
+export function buildLogicalAnswer(overrides: Partial<LogicalResult> = {}): LogicalResult {
+	return {
+		reasoning: 'logical',
+		conclusion: 'unmet',
+		rules: [{ id: 'a', state: 'unmet', premises: ['unmet'], checks: [] }],
+		count: 0,
+		success: true,
+		trace: [],
+		refusals: [],
+		faults: [],
+		repairs: [],
+		defaulted: [],
+		...overrides,
+	}
+}
+
+/** Builds a settled quantitative answer of 1, with the members a case gives. */
+export function buildQuantitativeAnswer(
+	overrides: Partial<QuantitativeResult> = {},
+): QuantitativeResult {
+	return {
+		reasoning: 'quantitative',
+		value: 1,
+		groups: [],
+		count: 0,
+		success: true,
+		trace: [],
+		refusals: [],
+		faults: [],
+		repairs: [],
+		defaulted: [],
 		...overrides,
 	}
 }
@@ -342,6 +420,38 @@ export function buildDottedFieldDefinition(): QualificationDefinition {
 	return createQualificationDefinition('property', 'Property', [cap, gates])
 }
 
+/** Builds a `cap` pass, then a gate reading each value its rulings' messages read, and an absent field. */
+export function buildMessageDefinition(): QualificationDefinition {
+	const cap = createQuantitativeDefinition('cap', 'Cap', [
+		createFactorGroup('limit', 'sum', [createStaticFactor('base', 500_000)]),
+	])
+	const gates = createLogicalDefinition('gates', 'Gates', [
+		createRule(
+			'reads',
+			[
+				createAtom('age', 'from', 18),
+				createAtom(['home', 'city'], 'equals', 'Austin'),
+				createAtom(['qualification', 'cap'], 'above', 1),
+			],
+			createAtom('flagged', 'equals', true),
+		),
+		createRule('minor', [createAtom('age', 'below', 18)], createAtom('blocked', 'equals', true)),
+	])
+	return createQualificationDefinition('message', 'Message', [cap, gates], {
+		rulings: [
+			createRuling('reads', 'gates', 'reads', 'referral', {
+				message: 'Age {{ age }}, {{home.city}}: {{qualification.cap}}{{gone}}{{age}}.',
+			}),
+			createRuling('minor', 'gates', 'minor', 'restriction', { message: '{{age}} is a minor' }),
+		],
+		shape: objectShape({
+			age: numberShape(),
+			home: objectShape({ city: literalShape(['Austin', 'Dallas']) }),
+			gone: optionalShape(booleanShape()),
+		}),
+	})
+}
+
 /** Represents the operational failure every pass of the failing engine reports. */
 export const FAILING_RESULT: QuantitativeResult = {
 	reasoning: 'quantitative',
@@ -350,7 +460,7 @@ export const FAILING_RESULT: QuantitativeResult = {
 	count: 0,
 	success: false,
 	trace: ['engine trace'],
-	errors: ['engine boom'],
+	refusals: [{ cause: 'definition', group: 'limit' }],
 	faults: [],
 	repairs: [],
 	defaulted: [],
@@ -370,7 +480,7 @@ export function reasonFailing(
 	return FAILING_RESULT
 }
 
-/** Builds an injected reason engine whose every pass fails operationally with a fixed trace/error. */
+/** Builds an injected reason engine whose every pass fails operationally with a fixed trace and refusal. */
 export function createFailingEngine(): ReasonInterface {
 	return {
 		emitter: new Emitter<ReasonEventMap>(),
@@ -581,7 +691,7 @@ export const FORBIDDEN_RESULT_KEYS: readonly string[] = [
 	'total',
 	'notice',
 	'status',
-	'decision',
+	'disposition',
 ]
 
 /** Visits every result key with the caller's absence assertion. */
@@ -603,6 +713,315 @@ export function expectNoForbiddenKeys(
 	for (const [key, entry] of Object.entries(value)) {
 		expectNoForbiddenKeys(entry, assert, `${path}.${key}`)
 	}
+}
+
+/** Represents one qualification beside what it read. */
+export interface QualifiedRun {
+	readonly definition: QualificationDefinition
+	readonly subject: Subject
+	readonly result: QualificationResult
+	/** Holds the message of the error the run was made to throw. */
+	readonly thrown?: string
+}
+
+/**
+ * Requires a result's `success` to be false exactly when it refuses or faults, so every result a
+ * run gives proves it.
+ *
+ * @param result - The result
+ * @returns The same result
+ */
+export function requireVerdict(result: QualificationResult): QualificationResult {
+	const clean = result.refusals.length === 0 && result.faults.length === 0
+	if (result.success === clean) return result
+	throw new Error(
+		`success is ${String(result.success)} beside ${result.refusals.length} refusals and ${result.faults.length} faults`,
+	)
+}
+
+/** Qualifies one subject with no validation, the engine's own included, and keeps what the run read. */
+export function runQualification(
+	subject: Subject,
+	definition: QualificationDefinition,
+	options: QualifierOptions = {},
+	thrown?: string,
+): QualifiedRun {
+	const engine = createReason({
+		reasoners: [createQuantitativeReasoner(), createLogicalReasoner()],
+		bail: false,
+		validate: false,
+	})
+	const qualifier = createQualifier({ engine, validate: false, ...options })
+	const result = requireVerdict(qualifier.qualify(subject, definition))
+	qualifier.destroy()
+	return { definition, subject, result, ...(thrown === undefined ? {} : { thrown }) }
+}
+
+/** Creates a definition of one pass, with a ruling that reads two fields on each rule it holds. */
+export function createPassDefinition(pass: QualificationPass): QualificationDefinition {
+	const rules = pass.reasoning === 'logical' ? pass.rules : []
+	return createQualificationDefinition('owned', 'Owned run', [pass], {
+		rulings: rules.map((rule) =>
+			createRuling(`${rule.id}-ruling`, pass.id, rule.id, 'referral', {
+				message: 'Read {{age}} of {{ home.city }}',
+			}),
+		),
+	})
+}
+
+/** Creates a quantitative pass of one group holding one factor. */
+export function createFactorPass(factor: Factor): QuantitativeDefinition {
+	return createQuantitativeDefinition('score', 'Score', [
+		createFactorGroup('drivers', 'sum', [factor]),
+	])
+}
+
+/** Creates a logical pass whose `adult` rule reads `age` and whose `ok` rule reads `adult`. */
+export function createAdultPass(operator: Comparison, value: unknown, depth = 10) {
+	return createLogicalDefinition(
+		'tier',
+		'Tier',
+		[
+			createRule('adult', [createAtom('age', 'from', 18)], createAtom('adult', 'equals', true)),
+			createRule('ok', [createAtom('adult', operator, value)], createAtom('ok', 'equals', true)),
+		],
+		{ depth },
+	)
+}
+
+/** Creates a logical pass of one rule `a`, which reads `x`. */
+export function createRulePass(): LogicalDefinition {
+	return createLogicalDefinition('gates', 'Gates', [
+		createRule('a', [createAtom('x', 'equals', 1)], createAtom('ok', 'equals', true)),
+	])
+}
+
+/** Runs one logical pass through an engine that answers it with one refusal and no more. */
+export function runForeignRefusal(cause: ReasonRefusalCause): QualifiedRun {
+	const refusal = { cause, rule: 'a', field: 'x', operator: 'equals', actual: 1 }
+	const answer = buildLogicalAnswer({ success: false, rules: [], refusals: [refusal] })
+	return runQualification({ x: 1 }, createPassDefinition(createRulePass()), {
+		engine: createCannedEngine(answer),
+	})
+}
+
+/** Holds a run no pass refuses, with repairs, defaults, findings, derivations, and scopes among them. */
+export const PASSED_QUALIFICATIONS: ReadonlyArray<() => QualifiedRun> = Object.freeze([
+	() => runQualification({ id: 'risk', licensed: false }, buildGatesDefinition()),
+	() => runQualification({ id: 'risk', coastal: true, seats: 10 }, buildReferralDefinition()),
+	() => runQualification({ id: 'risk', total: 1_250_000 }, buildCapExcessGatesDefinition()),
+	() => runQualification({ id: 'risk', distance: 1 }, buildScopedWindDefinition()),
+	() => runQualification({ age: '30', home: { city: 'Austin' } }, buildMessageDefinition()),
+])
+
+/** Holds a run that reads an input it cannot, at the door and in a pass. */
+export const FAULTED_QUALIFICATIONS: ReadonlyArray<() => QualifiedRun> = Object.freeze([
+	() => runQualification({ home: { city: 'Austin' } }, buildMessageDefinition()),
+	() => runQualification({ id: 'risk' }, buildReferralDefinition()),
+	() => runQualification({ id: 'risk' }, buildCapExcessGatesDefinition()),
+])
+
+/** Holds a run that refuses for each cause, through a real engine wherever one can give it. */
+export const REFUSED_QUALIFICATIONS: Readonly<Record<ReasonRefusalCause, () => QualifiedRun>> =
+	Object.freeze({
+		definition: () =>
+			runQualification(
+				{},
+				createPassDefinition(
+					createQuantitativeDefinition('score', 'Score', [createFactorGroup('drivers', 'sum', [])]),
+				),
+			),
+		required: () =>
+			runQualification(
+				{ age: 10 },
+				createPassDefinition(
+					createFactorPass(
+						createStaticFactor('flat', 1, {
+							required: true,
+							checks: [createCheck('age', 'from', 18)],
+						}),
+					),
+				),
+			),
+		source: () =>
+			runQualification(
+				{ state: 'NY' },
+				createPassDefinition(createFactorPass(createLookupFactor('state', 'state', { CA: 5 }))),
+			),
+		value: () =>
+			runQualification(
+				{},
+				createPassDefinition(
+					createFactorPass(
+						createStaticFactor('flat', 1, { transforms: [createTransform('divide', 0)] }),
+					),
+				),
+			),
+		// A definition naming an unknown operator throws before a pass runs.
+		operator: () => runForeignRefusal('operator'),
+		supplied: () =>
+			runQualification(
+				{ age: 30, adult: true },
+				createPassDefinition(createAdultPass('equals', true)),
+			),
+		conflict: () =>
+			runQualification(
+				{ flag: true },
+				createPassDefinition(
+					createLogicalDefinition('tier', 'Tier', [
+						createRule(
+							'low',
+							[createAtom('flag', 'equals', true)],
+							createAtom('tier', 'equals', 'a'),
+						),
+						createRule(
+							'top',
+							[createAtom('flag', 'equals', true)],
+							createAtom('tier', 'equals', 'b'),
+						),
+					]),
+				),
+			),
+		order: () =>
+			runQualification(
+				{},
+				createPassDefinition(
+					createLogicalDefinition('tier', 'Tier', [
+						createRule(
+							'self',
+							[createCompound('not', [createAtom('a', 'equals', true)])],
+							createAtom('a', 'equals', true),
+						),
+					]),
+				),
+			),
+		comparison: () =>
+			runQualification({ age: 10 }, createPassDefinition(createAdultPass('above', 5))),
+		depth: () =>
+			runQualification({ age: 30 }, createPassDefinition(createAdultPass('equals', true, 1))),
+		// A symbolic reasoner's, which no pass reaches.
+		unsolved: () => runForeignRefusal('unsolved'),
+		thrown: () =>
+			runQualification(
+				{ age: 30 },
+				createPassDefinition(createAdultPass('equals', true)),
+				{
+					engine: createReason({
+						bail: false,
+						reasoners: [
+							createLogicalReasoner({
+								evaluator: {
+									id: 'throwing',
+									evaluate: () => {
+										throw new Error('evaluator read failed')
+									},
+									batch: () => [],
+								},
+							}),
+						],
+					}),
+				},
+				'evaluator read failed',
+			),
+		malformed: () =>
+			runQualification(
+				{ age: 30 },
+				createPassDefinition(
+					createFactorPass(
+						createStaticFactor('flat', 1, { checks: [createCheck('age', 'from', 18)] }),
+					),
+				),
+				{
+					engine: createReason({
+						bail: false,
+						reasoners: [
+							createQuantitativeReasoner({
+								evaluator: {
+									id: 'short',
+									evaluate: (check) => ({ check, state: 'met', actual: undefined }),
+									batch: () => [],
+								},
+							}),
+						],
+					}),
+				},
+			),
+		// A read of a run's own projection, which a package composing qualifications gives.
+		unread: () => runForeignRefusal('unread'),
+		silent: () =>
+			runQualification({ x: 1 }, createPassDefinition(createRulePass()), {
+				engine: createCannedEngine(buildLogicalAnswer({ success: false, rules: [] })),
+			}),
+	})
+
+/** Collects every string a value holds, the keys of its records included when asked. */
+export function collectTexts(
+	value: unknown,
+	keyed: boolean,
+	omitted: readonly string[] = [],
+): readonly string[] {
+	if (isString(value)) return [value]
+	if (isArray<unknown>(value)) {
+		return value.flatMap((entry) => collectTexts(entry, keyed, omitted))
+	}
+	if (!isRecord(value)) return []
+	return Object.entries(value).flatMap(([key, entry]) =>
+		omitted.includes(key) ? [] : [...(keyed ? [key] : []), ...collectTexts(entry, keyed, omitted)],
+	)
+}
+
+/**
+ * Scans a qualification for a text nothing it read holds.
+ *
+ * @remarks
+ * `trace`, `faults`, and `repairs` are left out, because the first is narration and the others are
+ * `contract`'s own entries. A finding's message must rebuild its ruling's authored text. Any other
+ * text must sit in the definition, the subject, a message token's path, a closed vocabulary, or the
+ * message of the error the run was made to throw.
+ *
+ * @param run - The run
+ * @returns The texts nothing holds
+ */
+export function scanOwnedTexts(run: QualifiedRun): readonly string[] {
+	const { definition, result } = run
+	const rulings = definition.rulings ?? []
+	const held = new Set([
+		...collectTexts(definition, true),
+		...collectTexts(run.subject, true),
+		...collectPlaceholders(definition).flatMap((path) => path.trim().split('.')),
+		...ELIGIBILITIES,
+		...QUALIFICATION_EFFECTS,
+		...CHECK_STATES,
+		...REASON_REFUSAL_CAUSES,
+		...(run.thrown === undefined ? [] : [run.thrown]),
+	])
+	const slots = result.findings.flatMap((finding) =>
+		(finding.message ?? []).filter((part) => !isString(part)),
+	)
+	const rebuilt = result.findings.flatMap((finding) => {
+		const authored = rulings
+			.find((ruling) => ruling.id === finding.id)
+			?.message?.replace(PLACEHOLDER, (_token, path: string) => `{{${path.trim()}}}`)
+		const text = finding.message
+			?.map((part) => (isString(part) ? part : `{{${collectTexts(part.field, false).join('.')}}}`))
+			.join('')
+		return text === undefined || text === authored ? [] : [text]
+	})
+	const texts = [
+		...collectTexts(result, false, ['trace', 'faults', 'repairs', 'message']),
+		// A refusal's `message` is text, and a finding's is its parts.
+		...collectTexts(
+			result.refusals.map((refusal) => refusal.message),
+			false,
+		),
+		...collectTexts(
+			result.derivations.flatMap(({ refusals }) => refusals.map((refusal) => refusal.message)),
+			false,
+		),
+		...collectTexts(slots, false),
+		...Object.keys(result.scopes),
+	]
+	return [...rebuilt, ...texts.filter((text) => !held.has(text))]
 }
 
 /** Checks whether a field names the expected path. */

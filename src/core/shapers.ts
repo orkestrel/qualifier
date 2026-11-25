@@ -16,10 +16,11 @@ import {
 } from '@orkestrel/contract'
 import {
 	CHECK_STATES,
-	COMPARISONS,
+	checkResultShape,
 	createLogicalDefinitionShape,
 	fieldPathShape,
 	quantitativeDefinitionShape,
+	reasonRefusalShape,
 } from '@orkestrel/reason'
 import { ELIGIBILITIES, QUALIFICATION_EFFECTS } from './constants.js'
 
@@ -65,15 +66,10 @@ export function createQualificationDefinitionShape(): ContractShape {
 	})
 }
 
-/** Describes a `Premise` in its JSON projection. */
-export const premiseShape: ContractShape = objectShape({
-	field: optionalShape(fieldPathShape),
-	label: optionalShape(stringShape()),
-	description: optionalShape(stringShape()),
-	comparison: optionalShape(literalShape(COMPARISONS)),
-	expected: optionalShape(jsonShape()),
+/** Describes a `MessageSlot` in its JSON projection. */
+export const messageSlotShape: ContractShape = objectShape({
+	field: fieldPathShape,
 	actual: optionalShape(jsonShape()),
-	state: optionalShape(literalShape(CHECK_STATES)),
 })
 
 /** Describes a `Finding` in its JSON projection. */
@@ -84,8 +80,8 @@ export const findingShape: ContractShape = objectShape({
 	effect: literalShape(QUALIFICATION_EFFECTS),
 	scope: optionalShape(stringShape()),
 	state: literalShape(CHECK_STATES),
-	message: optionalShape(stringShape()),
-	premises: arrayShape(premiseShape),
+	message: optionalShape(arrayShape(unionShape(stringShape(), messageSlotShape))),
+	checks: arrayShape(checkResultShape),
 })
 
 /** Describes a `Derivation` in its JSON projection, where a non-finite number is `null`. */
@@ -94,7 +90,8 @@ export const derivationShape: ContractShape = objectShape({
 	value: nullableShape(numberShape()),
 	success: booleanShape(),
 	trace: arrayShape(stringShape()),
-	errors: arrayShape(stringShape()),
+	refusals: arrayShape(reasonRefusalShape),
+	faults: arrayShape(auditFaultShape()),
 })
 
 /** Describes a `QualificationResult` in its JSON projection. */
@@ -107,7 +104,7 @@ export const qualificationResultShape: ContractShape = objectShape({
 	derivations: arrayShape(derivationShape),
 	success: booleanShape(),
 	trace: arrayShape(stringShape()),
-	errors: arrayShape(stringShape()),
+	refusals: arrayShape(reasonRefusalShape),
 	faults: arrayShape(auditFaultShape()),
 	repairs: arrayShape(auditFaultShape()),
 	defaulted: arrayShape(fieldPathShape),

@@ -5,7 +5,7 @@ import {
 	isEligibility,
 	isEligibilityRecord,
 	isFinding,
-	isPremise,
+	isMessageSlot,
 	isQualificationDefinition,
 	isQualificationEffect,
 	isQualificationPass,
@@ -14,6 +14,7 @@ import {
 } from '@src/core'
 import {
 	createAtom,
+	createCheck,
 	createLogicalDefinition,
 	createQuantitativeDefinition,
 	createRule,
@@ -24,6 +25,7 @@ import {
 	buildDeepRecord,
 	buildHostileRecord,
 	buildGatesDefinition,
+	buildQuantitativeAnswer,
 } from '../../setup.js'
 
 const gatesPass = createLogicalDefinition('gates', 'Gates', [
@@ -125,68 +127,40 @@ describe('validators', () => {
 		})
 	})
 
-	describe('isPremise', () => {
-		const valid = {
-			field: 'age',
-			label: 'Age',
-			description: 'Applicant age',
-			comparison: 'above',
-			expected: 20,
-			actual: 30,
-			state: 'met',
-		}
-
-		it('accepts extra members and leaves unknown-typed members unchecked', () => {
-			expect(isPremise({ ...valid, expected: Symbol('expected'), extra: true })).toBe(true)
-			const unread = Object.defineProperty({}, 'actual', {
+	describe('isMessageSlot', () => {
+		it('accepts extra members and leaves the actual unread', () => {
+			expect(isMessageSlot({ field: ['age'], actual: Symbol('actual'), extra: true })).toBe(true)
+			const unread = Object.defineProperty({ field: 'age' }, 'actual', {
 				get() {
 					throw new Error('must remain unread')
 				},
 			})
-			expect(isPremise(unread)).toBe(true)
+			expect(isMessageSlot(unread)).toBe(true)
 		})
 
-		it('accepts a class instance', () => {
+		it('accepts a class instance and an undefined actual', () => {
 			const value = new (class {
 				readonly field = 'age'
-				readonly met = true
+				readonly actual = undefined
 			})()
-			expect(isPremise(value)).toBe(true)
+			expect(isMessageSlot(value)).toBe(true)
 		})
 
-		it('accepts absent and undefined optional members', () => {
-			expect(isPremise({})).toBe(true)
-			expect(
-				isPremise({
-					field: undefined,
-					label: undefined,
-					description: undefined,
-					comparison: undefined,
-					expected: undefined,
-					actual: undefined,
-					met: undefined,
-				}),
-			).toBe(true)
+		it('rejects a wrong field, an absent field, and an absent actual', () => {
+			expect(isMessageSlot({ field: 1, actual: 1 })).toBe(false)
+			expect(isMessageSlot({ field: ['a', 1], actual: 1 })).toBe(false)
+			expect(isMessageSlot({ actual: 1 })).toBe(false)
+			expect(isMessageSlot({ field: ['age'] })).toBe(false)
 		})
 
-		it('rejects each wrong checked optional member', () => {
-			expect(isPremise({ ...valid, field: 1 })).toBe(false)
-			expect(isPremise({ ...valid, label: 1 })).toBe(false)
-			expect(isPremise({ ...valid, description: 1 })).toBe(false)
-			expect(isPremise({ ...valid, comparison: 'near' })).toBe(false)
-			expect(isPremise({ ...valid, state: 'yes' })).toBe(false)
-			expect(isPremise({ ...valid, state: true })).toBe(false)
+		it('rejects arrays, text, and absence', () => {
+			for (const value of [[], 'age', undefined, null]) expect(isMessageSlot(value)).toBe(false)
 		})
 
-		it('rejects arrays', () => {
-			expect(isPremise([])).toBe(false)
-		})
-
-		it('returns false without throwing on adversarial objects', () => {
-			const cyclic: Record<string, unknown> = { state: 'yes' }
+		it('returns false without throwing on objects whose reads fail', () => {
+			const cyclic: Record<string, unknown> = { field: 1, actual: 1 }
 			cyclic.self = cyclic
-			const nullPrototype = Object.assign(Object.create(null), { state: 'yes' })
-			const throwing = Object.defineProperty({}, 'state', {
+			const throwing = Object.defineProperty({ actual: 1 }, 'field', {
 				get() {
 					throw new Error('blocked read')
 				},
@@ -194,14 +168,10 @@ describe('validators', () => {
 			const revocable = Proxy.revocable({}, {})
 			revocable.revoke()
 
-			for (const value of [cyclic, nullPrototype, throwing, revocable.proxy]) {
-				expect(() => isPremise(value)).not.toThrow()
-				expect(isPremise(value)).toBe(false)
+			for (const value of [cyclic, throwing, revocable.proxy, buildHostileRecord()]) {
+				expect(() => isMessageSlot(value)).not.toThrow()
+				expect(isMessageSlot(value)).toBe(false)
 			}
-		})
-
-		it('rejects values outside the optional premise-member contract', () => {
-			expect(isPremise('age is above 20')).toBe(false)
 		})
 	})
 
@@ -213,8 +183,8 @@ describe('validators', () => {
 			effect: 'restriction',
 			scope: 'wind',
 			state: 'met',
-			message: 'A license is required',
-			premises: [{ field: 'licensed', comparison: 'equals', expected: false, state: 'met' }],
+			message: ['A license is required of ', { field: ['name'], actual: undefined }],
+			checks: [{ check: createCheck('licensed', 'equals', false), state: 'met', actual: false }],
 		}
 
 		it('accepts extra members', () => {
@@ -228,7 +198,7 @@ describe('validators', () => {
 				readonly rule = valid.rule
 				readonly effect = valid.effect
 				readonly state = valid.state
-				readonly premises = valid.premises
+				readonly checks = valid.checks
 			})()
 			expect(isFinding(value)).toBe(true)
 		})
@@ -240,7 +210,7 @@ describe('validators', () => {
 				rule: valid.rule,
 				effect: valid.effect,
 				state: valid.state,
-				premises: valid.premises,
+				checks: valid.checks,
 			}
 			expect(isFinding(minimal)).toBe(true)
 			expect(isFinding({ ...minimal, scope: undefined, message: undefined })).toBe(true)
@@ -254,8 +224,13 @@ describe('validators', () => {
 			expect(isFinding({ ...valid, scope: 1 })).toBe(false)
 			expect(isFinding({ ...valid, state: 'yes' })).toBe(false)
 			expect(isFinding({ ...valid, state: true })).toBe(false)
-			expect(isFinding({ ...valid, message: 1 })).toBe(false)
-			expect(isFinding({ ...valid, premises: [false] })).toBe(false)
+			expect(isFinding({ ...valid, message: 'A license is required' })).toBe(false)
+			expect(isFinding({ ...valid, message: [1] })).toBe(false)
+			expect(isFinding({ ...valid, message: [{ field: ['name'] }] })).toBe(false)
+			expect(isFinding({ ...valid, checks: [false] })).toBe(false)
+			expect(isFinding({ ...valid, checks: [{ field: 'x', state: 'met', actual: 1 }] })).toBe(false)
+			const { checks: _checks, ...unchecked } = valid
+			expect(isFinding({ ...unchecked, premises: [] })).toBe(false)
 		})
 
 		it('rejects arrays', () => {
@@ -291,10 +266,8 @@ describe('validators', () => {
 			value: 1_000_000,
 			success: true,
 			trace: ['cap: 1000000'],
-			errors: [],
-			faults: [],
-			repairs: [],
-			defaulted: [],
+			refusals: [{ cause: 'value', factor: 'f', actual: Number.NaN }],
+			faults: [{ reason: 'missing', path: 'x', expected: 'number' }],
 		}
 
 		it('accepts extra members', () => {
@@ -307,7 +280,8 @@ describe('validators', () => {
 				readonly value = Number.NaN
 				readonly success = valid.success
 				readonly trace = valid.trace
-				readonly errors = valid.errors
+				readonly refusals = valid.refusals
+				readonly faults = valid.faults
 			})()
 			expect(isDerivation(value)).toBe(true)
 		})
@@ -317,7 +291,11 @@ describe('validators', () => {
 			expect(isDerivation({ ...valid, value: '1000000' })).toBe(false)
 			expect(isDerivation({ ...valid, success: 1 })).toBe(false)
 			expect(isDerivation({ ...valid, trace: [1] })).toBe(false)
-			expect(isDerivation({ ...valid, errors: [false] })).toBe(false)
+			expect(isDerivation({ ...valid, refusals: ['unread'] })).toBe(false)
+			expect(isDerivation({ ...valid, refusals: [{ cause: 'tired' }] })).toBe(false)
+			expect(isDerivation({ ...valid, refusals: undefined })).toBe(false)
+			expect(isDerivation({ ...valid, faults: [false] })).toBe(false)
+			expect(isDerivation({ ...valid, faults: undefined })).toBe(false)
 		})
 
 		it('rejects arrays', () => {
@@ -343,20 +321,7 @@ describe('validators', () => {
 		})
 
 		it('rejects reason results outside the qualification-derivation membership rule', () => {
-			expect(
-				isDerivation({
-					reasoning: 'quantitative',
-					value: 1,
-					groups: [],
-					count: 0,
-					success: true,
-					trace: [],
-					errors: [],
-					faults: [],
-					repairs: [],
-					defaulted: [],
-				}),
-			).toBe(false)
+			expect(isDerivation(buildQuantitativeAnswer())).toBe(false)
 		})
 	})
 
@@ -373,13 +338,13 @@ describe('validators', () => {
 					rule: 'licensed',
 					effect: 'restriction',
 					state: 'met',
-					premises: [],
+					checks: [],
 				},
 			],
-			derivations: [{ id: 'cap', value: 1, success: true, trace: [], errors: [] }],
+			derivations: [{ id: 'cap', value: 1, success: true, trace: [], refusals: [], faults: [] }],
 			success: true,
 			trace: ['qualified'],
-			errors: [],
+			refusals: [],
 			faults: [],
 			repairs: [],
 			defaulted: [],
@@ -415,8 +380,8 @@ describe('validators', () => {
 				get trace() {
 					return valid.trace
 				}
-				get errors() {
-					return valid.errors
+				get refusals() {
+					return valid.refusals
 				}
 				get faults() {
 					return valid.faults
@@ -440,7 +405,10 @@ describe('validators', () => {
 			expect(isQualificationResult({ ...valid, derivations: [false] })).toBe(false)
 			expect(isQualificationResult({ ...valid, success: 1 })).toBe(false)
 			expect(isQualificationResult({ ...valid, trace: [1] })).toBe(false)
-			expect(isQualificationResult({ ...valid, errors: [false] })).toBe(false)
+			expect(isQualificationResult({ ...valid, refusals: ['unread'] })).toBe(false)
+			expect(isQualificationResult({ ...valid, refusals: [{ cause: 'tired' }] })).toBe(false)
+			const { refusals: _refusals, ...texted } = valid
+			expect(isQualificationResult({ ...texted, errors: [] })).toBe(false)
 		})
 
 		it('rejects arrays', () => {
@@ -471,7 +439,8 @@ describe('validators', () => {
 				const result = instance.qualify({ total: 1_250_000 }, buildCapExcessGatesDefinition())
 				expect(result.derivations.length).toBeGreaterThan(0)
 				expect(result.findings.length).toBeGreaterThan(0)
-				expect(result.findings[0]?.premises.length).toBeGreaterThan(0)
+				expect(result.findings[0]?.checks.length).toBeGreaterThan(0)
+				expect(result.findings[0]?.message?.some((part) => isMessageSlot(part))).toBe(true)
 				expect(isQualificationResult(result)).toBe(true)
 			} finally {
 				instance.destroy()

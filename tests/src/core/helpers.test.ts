@@ -1,9 +1,9 @@
-import type { Comparison } from '@orkestrel/reason'
+import type { MessageSlot } from '@src/core'
 import { numberShape, objectShape, stringShape } from '@orkestrel/contract'
 import { describe, expect, it } from 'vitest'
 import {
 	assertSubject,
-	checkToPremise,
+	collectPassRefusals,
 	combineEligibilities,
 	createQualificationDefinition,
 	createRuling,
@@ -16,36 +16,40 @@ import {
 	expandPassFaults,
 	findMessageTokens,
 	findRule,
+	findUnansweredRules,
 	hasReservedKey,
-	interpolateMessage,
+	isMessageSlot,
 	mapEngineError,
 	mergeQualificationContext,
+	projectMessageSlot,
 	QUALIFICATION_KEY,
 	qualificationToRecord,
 	quantitativeResultToDerivation,
 	reasonResultToProjection,
 	readsProjection,
-	renderComparison,
-	renderPremise,
-	renderValue,
-	ruleToPremises,
 	rulingToFinding,
 	scanDefinitionShape,
+	splitMessage,
 } from '@src/core'
 import {
 	createAtom,
-	createCompound,
 	createCheck,
-	createEvaluator,
 	createFactorGroup,
 	createFieldFactor,
 	createLogicalDefinition,
 	createQuantitativeDefinition,
 	createRule,
 	createStaticFactor,
+	formatField,
 	ReasonError,
 } from '@orkestrel/reason'
-import { buildFinding, buildPermutations } from '../../setup.js'
+import {
+	buildFinding,
+	buildLogicalAnswer,
+	buildPermutations,
+	buildQuantitativeAnswer,
+	createRulePass,
+} from '../../setup.js'
 
 const gatesPass = createLogicalDefinition('gates', 'Gates', [
 	createRule(
@@ -90,140 +94,71 @@ describe('helpers', () => {
 		})
 	})
 
-	describe('interpolateMessage', () => {
-		it('groups thousands in numeric tokens', () => {
-			expect(interpolateMessage('Limit is {{limit}}', { limit: 5010 })).toBe('Limit is 5,010')
+	describe('splitMessage', () => {
+		it.each<[string, Record<string, unknown>, ReadonlyArray<string | MessageSlot>]>([
+			['', {}, []],
+			['No tokens', {}, ['No tokens']],
+			['{{open', {}, ['{{open']],
+			['Limit is {{limit}}', { limit: 5010 }, ['Limit is ', { field: ['limit'], actual: 5010 }]],
+			['Missing {{gone}}', {}, ['Missing ', { field: ['gone'], actual: undefined }]],
+			['{{a.b}}', { a: { b: 'x' } }, [{ field: ['a', 'b'], actual: 'x' }]],
+			['{{ limit }}', { limit: 5 }, [{ field: ['limit'], actual: 5 }]],
+			[
+				'{{a}}{{b}} and {{a}}.',
+				{ a: 1, b: true },
+				[
+					{ field: ['a'], actual: 1 },
+					{ field: ['b'], actual: true },
+					' and ',
+					{ field: ['a'], actual: 1 },
+					'.',
+				],
+			],
+			['{{a}}', { a: Number.NaN }, [{ field: ['a'], actual: Number.NaN }]],
+			['{{a}}', { a: null }, [{ field: ['a'], actual: null }]],
+			['{{constructor}}', {}, [{ field: ['constructor'], actual: undefined }]],
+			['{{a..b}}', { a: { '': { b: 1 } } }, [{ field: ['a', '', 'b'], actual: 1 }]],
+		])('splits %j against %j', (template, subject, parts) => {
+			expect(splitMessage(template, subject)).toEqual(parts)
 		})
 
-		it('renders unresolved tokens as empty strings', () => {
-			expect(interpolateMessage('Missing {{gone}}', {})).toBe('Missing ')
+		it('holds the value itself, with its key present when nothing is there', () => {
+			const list = [1, 2]
+			const [held, absent] = splitMessage('{{list}}{{gone}}', { list })
+			expect(held).toEqual({ field: ['list'], actual: list })
+			expect(isMessageSlot(held) && held.actual === list).toBe(true)
+			expect(isMessageSlot(absent)).toBe(true)
 		})
 
-		it('resolves a dotted path token', () => {
-			expect(interpolateMessage('{{a.b}}', { a: { b: 'x' } })).toBe('x')
-		})
-
-		it('String-coerces boolean and string tokens without grouping', () => {
-			expect(interpolateMessage('{{flag}}', { flag: true })).toBe('true')
-			expect(interpolateMessage('{{name}}', { name: 'Ann' })).toBe('Ann')
-		})
-
-		it('resolves two tokens in a single template', () => {
-			expect(interpolateMessage('{{a}} and {{b}}', { a: 1, b: 2 })).toBe('1 and 2')
-		})
-
-		it('resolves a token with surrounding whitespace', () => {
-			expect(interpolateMessage('{{ limit }}', { limit: 5 })).toBe('5')
+		it('reads an input that throws as absent', () => {
+			const subject = Object.defineProperty({}, 'a', {
+				enumerable: true,
+				get() {
+					throw new Error('blocked read')
+				},
+			})
+			expect(splitMessage('{{a}}', subject)).toEqual([{ field: ['a'], actual: undefined }])
 		})
 	})
 
-	describe('renderComparison', () => {
-		const table: ReadonlyArray<readonly [Comparison, string]> = [
-			['equals', 'is'],
-			['not', 'is not'],
-			['above', 'is more than'],
-			['below', 'is less than'],
-			['from', 'is at least'],
-			['to', 'is at most'],
-			['any', 'is any of'],
-			['none', 'is none of'],
-			['between', 'is between'],
-			['outside', 'is outside'],
-		]
-
-		it.each(table)('renders %s as %s', (comparison, phrase) => {
-			expect(renderComparison(comparison)).toBe(phrase)
-		})
-	})
-
-	describe('renderValue', () => {
-		it('renders arrays', () => {
-			expect(renderValue([18, 25, 40])).toBe('18, 25, 40')
-		})
-
-		it('renders bounds', () => {
-			expect(renderValue({ minimum: 18, maximum: 65 })).toBe('18 and 65')
-		})
-
-		it('renders scalars', () => {
-			expect(renderValue(42)).toBe('42')
-		})
-
-		it('renders empty-ish bounds as an empty string', () => {
-			expect(renderValue({})).toBe('')
-		})
-	})
-
-	describe('renderPremise', () => {
-		it('renders a field premise sentence', () => {
-			const sentence = renderPremise({
-				field: 'age',
-				comparison: 'above',
-				expected: 18,
-				actual: 25,
-				state: 'met',
+	describe('projectMessageSlot', () => {
+		it.each<[unknown, unknown]>([
+			[5, 5],
+			[Number.NaN, null],
+			[undefined, undefined],
+			[1n, undefined],
+			[{ a: [Number.NaN, undefined] }, { a: [null, null] }],
+		])('projects an actual of %s as %j', (actual, projected) => {
+			expect(projectMessageSlot({ field: ['a'], actual })).toEqual({
+				field: ['a'],
+				actual: projected,
 			})
-			expect(sentence).toBe('age is more than 18 → met')
 		})
 
-		it('renders a description-only premise without met as unknown', () => {
-			expect(renderPremise({ description: 'Some description' })).toBe('Some description → unknown')
-		})
-
-		it('falls back to "Premise" when field and description are both absent, met false', () => {
-			expect(renderPremise({ state: 'unmet' })).toBe('Premise → not met')
-		})
-
-		it('renders a label override instead of the field', () => {
-			const sentence = renderPremise(
-				{ field: 'age', comparison: 'above', expected: 18, actual: 25, state: 'met' },
-				{ age: 'Applicant age' },
-			)
-			expect(sentence).toBe('Applicant age is more than 18 → met')
-		})
-
-		it('renders a field premise that was not met', () => {
-			const sentence = renderPremise({
-				field: 'age',
-				comparison: 'above',
-				expected: 18,
-				actual: 10,
-				state: 'unmet',
-			})
-			expect(sentence).toBe('age is more than 18 → not met')
-		})
-
-		it('renders a described premise with met absent as unknown', () => {
-			expect(renderPremise({ description: 'Applicant is enrolled' })).toBe(
-				'Applicant is enrolled → unknown',
-			)
-		})
-
-		it('renders a described premise with met false as not met', () => {
-			expect(renderPremise({ description: 'Applicant is enrolled', state: 'unmet' })).toBe(
-				'Applicant is enrolled → not met',
-			)
-		})
-
-		it('renders the checked form when field, comparison, and description are all present, description unused', () => {
-			const sentence = renderPremise({
-				field: 'age',
-				comparison: 'above',
-				expected: 18,
-				actual: 25,
-				state: 'met',
-				description: 'Applicant is enrolled',
-			})
-			expect(sentence).toBe('age is more than 18 → met')
-		})
-
-		it('renders the described form when field is present without comparison, field name unused', () => {
-			const sentence = renderPremise({
-				field: 'age',
-				description: 'Applicant is enrolled',
-				state: 'met',
-			})
-			expect(sentence).toBe('Applicant is enrolled → met')
+		it('leaves the slot it is given alone, and drops a member its contract does not name', () => {
+			const slot = { field: ['a'], actual: Number.NaN, extra: 1 }
+			expect(Object.keys(projectMessageSlot(slot))).toEqual(['field', 'actual'])
+			expect(slot.actual).toBeNaN()
 		})
 	})
 
@@ -264,75 +199,52 @@ describe('helpers', () => {
 
 	describe('quantitativeResultToDerivation', () => {
 		it('projects a quantitative result into a derivation record', () => {
-			const derivation = quantitativeResultToDerivation('cap', {
-				reasoning: 'quantitative',
-				value: 1_010_000,
-				groups: [],
-				count: 0,
-				success: true,
-				trace: ['step'],
-				errors: [],
-				faults: [],
-				repairs: [],
-				defaulted: [],
-			})
+			const refusals = [{ cause: 'required', factor: 'f' }] as const
+			const faults = [{ reason: 'missing', path: 'age', expected: 'number' }] as const
+			const derivation = quantitativeResultToDerivation(
+				'cap',
+				buildQuantitativeAnswer({
+					value: 1_010_000,
+					success: false,
+					trace: ['step'],
+					refusals,
+					faults,
+				}),
+			)
 			expect(derivation).toEqual({
 				id: 'cap',
 				value: 1_010_000,
-				success: true,
+				success: false,
 				trace: ['step'],
-				errors: [],
+				refusals,
+				faults,
 			})
+			expect(derivation.refusals).not.toBe(refusals)
+			expect(derivation.faults).not.toBe(faults)
 		})
 	})
 
 	describe('reasonResultToProjection', () => {
 		it('projects a quantitative value', () => {
-			const projection = reasonResultToProjection(capPass, {
-				reasoning: 'quantitative',
-				value: 500,
-				groups: [],
-				count: 0,
-				success: true,
-				trace: [],
-				errors: [],
-				faults: [],
-				repairs: [],
-				defaulted: [],
-			})
+			const projection = reasonResultToProjection(capPass, buildQuantitativeAnswer({ value: 500 }))
 			expect(projection).toBe(500)
 		})
 
 		it('projects a logical conclusion and merged atom leaves', () => {
-			const projection = reasonResultToProjection(gatesPass, {
-				reasoning: 'logical',
-				conclusion: 'met',
-				count: 1,
-				success: true,
-				trace: [],
-				errors: [],
-				faults: [],
-				repairs: [],
-				defaulted: [],
-				rules: [{ id: 'licensed', state: 'met', premises: ['met'], checks: [] }],
-			})
+			const projection = reasonResultToProjection(
+				gatesPass,
+				buildLogicalAnswer({
+					conclusion: 'met',
+					count: 1,
+					rules: [{ id: 'licensed', state: 'met', premises: ['met'], checks: [] }],
+				}),
+			)
 			expect(projection).toEqual({ conclusion: true, blocked: true })
 		})
 
 		it('returns false for mismatched result shapes', () => {
 			expect(
-				reasonResultToProjection(capPass, {
-					reasoning: 'logical',
-					conclusion: 'met',
-					count: 0,
-					success: true,
-					trace: [],
-					errors: [],
-					faults: [],
-					repairs: [],
-					defaulted: [],
-					rules: [],
-				}),
+				reasonResultToProjection(capPass, buildLogicalAnswer({ conclusion: 'met', rules: [] })),
 			).toBe(false)
 		})
 
@@ -345,35 +257,27 @@ describe('helpers', () => {
 				),
 			])
 			const before = Object.prototype
-			reasonResultToProjection(polluted, {
-				reasoning: 'logical',
-				conclusion: 'met',
-				count: 1,
-				success: true,
-				trace: [],
-				errors: [],
-				faults: [],
-				repairs: [],
-				defaulted: [],
-				rules: [{ id: 'proto', state: 'met', premises: ['met'], checks: [] }],
-			})
+			reasonResultToProjection(
+				polluted,
+				buildLogicalAnswer({
+					conclusion: 'met',
+					count: 1,
+					rules: [{ id: 'proto', state: 'met', premises: ['met'], checks: [] }],
+				}),
+			)
 			expect(Object.prototype).toBe(before)
 			expect(Object.hasOwn(Object.prototype, 'polluted')).toBe(false)
 		})
 
 		it('projects only the conclusion when the applied rule id has no entry in definition.rules', () => {
-			const projection = reasonResultToProjection(gatesPass, {
-				reasoning: 'logical',
-				conclusion: 'met',
-				count: 1,
-				success: true,
-				trace: [],
-				errors: [],
-				faults: [],
-				repairs: [],
-				defaulted: [],
-				rules: [{ id: 'ghost', state: 'met', premises: ['met'], checks: [] }],
-			})
+			const projection = reasonResultToProjection(
+				gatesPass,
+				buildLogicalAnswer({
+					conclusion: 'met',
+					count: 1,
+					rules: [{ id: 'ghost', state: 'met', premises: ['met'], checks: [] }],
+				}),
+			)
 			expect(projection).toEqual({ conclusion: true })
 		})
 	})
@@ -529,107 +433,110 @@ describe('helpers', () => {
 		})
 	})
 
-	describe('ruleToPremises / checkToPremise / rulingToFinding', () => {
-		it('reads each premise from what the rule read, in extraction order', () => {
-			const rule = createRule(
-				'membership',
-				[
-					createCompound('and', [
-						createAtom('tag', 'any', ['coastal']),
-						createAtom('age', 'above', 1),
-					]),
-				],
-				createAtom('flagged', 'equals', true),
-			)
-			const premises = ruleToPremises(rule, {
-				id: 'membership',
-				state: 'unread',
-				premises: ['unread'],
-				checks: [
-					{ field: 'tag', state: 'met', actual: 'coastal' },
-					{ field: 'age', state: 'unread', actual: undefined },
-				],
-			})
-			expect(premises.map((premise) => premise.state)).toEqual(['met', 'unread'])
-			expect(premises[0]?.actual).toBe('coastal')
+	describe('rulingToFinding', () => {
+		const checks = [
+			{ check: createCheck('tag', 'any', ['coastal']), state: 'met', actual: 'coastal' },
+			{ check: createCheck('age', 'above', 1), state: 'unread', actual: undefined },
+		] as const
+		const answer = buildLogicalAnswer({
+			conclusion: 'met',
+			rules: [{ id: 'licensed', state: 'met', premises: ['met'], checks }],
 		})
 
-		it('a rule that never ran has premises with no state, which render as unknown', () => {
-			const rule = createRule(
-				'membership',
-				[createAtom('tag', 'any', ['coastal'])],
-				createAtom('flagged', 'equals', true),
-			)
-			const premises = ruleToPremises(rule, undefined)
-			expect(premises).toHaveLength(1)
-			expect(premises[0]?.state).toBeUndefined()
-			expect(premises[0]?.actual).toBeUndefined()
-			expect(premises[0]?.field).toBe('tag')
+		it("holds a copy of the rule result's own checks, in order", () => {
+			const ruling = createRuling('license', 'gates', 'licensed', 'restriction')
+			const found = rulingToFinding(ruling, gatesPass, answer, { licensed: false })
+			expect(found.state).toBe('met')
+			expect(found.checks).toEqual(checks)
+			expect(found.checks).not.toBe(checks)
 		})
 
-		it('checkToPremise includes label only when labels[field] is set', () => {
-			const evaluator = createEvaluator()
-			const authored = createCheck('age', 'above', 18)
-			const withoutLabel = checkToPremise(authored, evaluator.evaluate(authored, { age: 25 }))
-			expect('label' in withoutLabel).toBe(false)
-			const withLabel = checkToPremise(authored, evaluator.evaluate(authored, { age: 25 }), {
-				age: 'Applicant age',
-			})
-			expect(withLabel.label).toBe('Applicant age')
-		})
-
-		it('checkToPremise carries met and actual through for an unmet check', () => {
-			const evaluator = createEvaluator()
-			const authored = createCheck('age', 'above', 18)
-			const premise = checkToPremise(authored, evaluator.evaluate(authored, { age: 12 }))
-			expect(premise.state).toBe('unmet')
-			expect(premise.actual).toBe(12)
-		})
-
-		it('rulingToFinding returns premises [] and reads unread when the rule is absent', () => {
+		it('holds no check and reads unread when the rule is absent', () => {
 			const ruling = createRuling('missing', 'gates', 'absent', 'restriction')
-			const found = rulingToFinding(
-				ruling,
-				gatesPass,
-				{
-					reasoning: 'logical',
-					conclusion: 'met',
-					count: 1,
-					success: true,
-					trace: [],
-					errors: [],
-					faults: [],
-					repairs: [],
-					defaulted: [],
-					rules: [],
-				},
-				{ licensed: false },
-			)
-			expect(found.premises).toEqual([])
+			const found = rulingToFinding(ruling, gatesPass, answer, { licensed: false })
+			expect(found.checks).toEqual([])
 			expect(found.state).toBe('unread')
 		})
 
-		it('rulingToFinding omits scope and message when the ruling lacks them', () => {
+		it('omits scope and message when the ruling lacks them', () => {
 			const ruling = createRuling('license', 'gates', 'licensed', 'restriction')
-			const found = rulingToFinding(
-				ruling,
-				gatesPass,
-				{
-					reasoning: 'logical',
-					conclusion: 'met',
-					count: 1,
-					success: true,
-					trace: [],
-					errors: [],
-					faults: [],
-					repairs: [],
-					defaulted: [],
-					rules: [{ id: 'licensed', state: 'met', premises: ['met'], checks: [] }],
-				},
-				{ licensed: false },
-			)
+			const found = rulingToFinding(ruling, gatesPass, answer, { licensed: false })
 			expect('scope' in found).toBe(false)
 			expect('message' in found).toBe(false)
+		})
+
+		it('splits the message against the subject the pass read', () => {
+			const ruling = createRuling('license', 'gates', 'licensed', 'restriction', {
+				message: 'Licensed: {{licensed}}',
+			})
+			expect(rulingToFinding(ruling, gatesPass, answer, { licensed: false }).message).toEqual([
+				'Licensed: ',
+				{ field: ['licensed'], actual: false },
+			])
+		})
+	})
+
+	describe('findUnansweredRules', () => {
+		const rules = ['a', 'b', 'c'].map((id) =>
+			createRule(id, [createAtom('x', 'equals', 1)], createAtom(id, 'equals', true)),
+		)
+		const pass = createLogicalDefinition('gates', 'Gates', [
+			...rules,
+			createRule('off', [createAtom('x', 'equals', 1)], createAtom('off', 'equals', true), {
+				enabled: false,
+			}),
+		])
+
+		it('names an unread rule and an omitted enabled one, each once', () => {
+			const unread = { id: 'b', state: 'unread', premises: ['unread'], checks: [] } as const
+			const met = { id: 'a', state: 'met', premises: ['met'], checks: [] } as const
+			expect(
+				findUnansweredRules(pass, buildLogicalAnswer({ rules: [met, unread, unread] })),
+			).toEqual(['b', 'c'])
+		})
+
+		it('names nothing a result answers, and no disabled rule', () => {
+			const answered = rules.map(
+				({ id }) => ({ id, state: 'unmet', premises: ['unmet'], checks: [] }) as const,
+			)
+			expect(findUnansweredRules(pass, buildLogicalAnswer({ rules: answered }))).toEqual([])
+		})
+	})
+
+	describe('collectPassRefusals', () => {
+		const pass = createRulePass()
+		const fault = { reason: 'missing', path: 'x', expected: 'number' } as const
+		const refusal = { cause: 'required', factor: 'f', path: ['inner'] } as const
+
+		it('names nothing for a settled answer, and nothing beside a fault', () => {
+			expect(collectPassRefusals(pass, buildLogicalAnswer())).toEqual([])
+			expect(collectPassRefusals(capPass, buildQuantitativeAnswer())).toEqual([])
+			const faulted = buildLogicalAnswer({ success: false, faults: [fault] })
+			expect(collectPassRefusals(pass, faulted)).toEqual([])
+		})
+
+		it("nests the engine's own refusals under the pass, and leaves them alone", () => {
+			const answer = buildQuantitativeAnswer({ success: false, refusals: [refusal] })
+			expect(collectPassRefusals(capPass, answer)).toEqual([
+				{ cause: 'required', factor: 'f', path: ['cap', 'inner'] },
+			])
+			expect(answer.refusals).toEqual([refusal])
+		})
+
+		it('keeps what an answer of another reasoning refused beside the contradiction', () => {
+			const answer = buildQuantitativeAnswer({ success: false, refusals: [refusal] })
+			expect(collectPassRefusals(pass, answer)).toEqual([
+				{ cause: 'required', factor: 'f', path: ['gates', 'inner'] },
+				{ cause: 'malformed', path: ['gates'] },
+			])
+		})
+
+		it('names each contradiction of one success', () => {
+			const answer = buildLogicalAnswer({ rules: [], faults: [fault] })
+			expect(collectPassRefusals(pass, answer)).toEqual([
+				{ cause: 'malformed', path: ['gates'] },
+				{ cause: 'malformed', path: ['gates'], rule: 'a' },
+			])
 		})
 	})
 
@@ -783,10 +690,18 @@ describe('findMessageTokens', () => {
 	})
 
 	it('reads the same after the shared pattern has already run', () => {
-		expect(interpolateMessage('{{a}} {{b}}', { a: 1, b: 2 })).toBe('1 2')
+		expect(splitMessage('{{a}} {{b}}', { a: 1, b: 2 })).toHaveLength(3)
 		expect(findMessageTokens('{{a}}')).toEqual(['a'])
 		expect(findMessageTokens('{{a}}')).toEqual(['a'])
-		expect(interpolateMessage('{{a}}', { a: 1 })).toBe('1')
+		expect(splitMessage('{{a}}', { a: 1 })).toEqual([{ field: ['a'], actual: 1 }])
+	})
+
+	it('finds the tokens a split makes slots of, in order', () => {
+		const template = 'Age {{ age }} in {{home.city}}, {{age}}'
+		const slots = splitMessage(template, {}).flatMap((part) =>
+			isMessageSlot(part) ? [formatField(part.field)] : [],
+		)
+		expect(slots).toEqual(findMessageTokens(template))
 	})
 })
 

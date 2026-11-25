@@ -41,11 +41,9 @@ export function createQualificationDefinitionContract(): ContractInterface<unkno
  * A standalone qualifier creates and owns one shared quantitative-plus-logical
  * reason engine, destroying it on `destroy()`. An injected `options.engine`
  * remains caller-owned and is never destroyed. `validate` runs semantic
- * validation before every qualification. Default: `true`. `labels` overrides the
- * display name of a premise field, keyed by the dot-joined field path
- * `formatField` produces, and takes precedence over a premise's own `label`.
+ * validation before every qualification. Default: `true`.
  *
- * @param options - Optional injected engine, validation, labels, and emitter hooks
+ * @param options - Optional injected engine, validation, and emitter hooks
  * @returns A {@link QualifierInterface}
  *
  * @example Create a qualifier

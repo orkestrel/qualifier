@@ -1,11 +1,12 @@
 import type { AuditFault, ContractShape, FieldPath, JSONValue } from '@orkestrel/contract'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type {
+	CheckResult,
 	CheckState,
-	Comparison,
 	LogicalDefinition,
 	QuantitativeDefinition,
 	ReasonInterface,
+	ReasonRefusal,
 	ReasonValidationResult,
 	Subject,
 } from '@orkestrel/reason'
@@ -49,27 +50,10 @@ export interface Ruling {
 	readonly message?: string
 }
 
-/**
- * Represents display-neutral evidence for one condition, authored as a checked or a
- * described premise.
- *
- * @remarks
- * A checked premise carries `field` and `comparison`; a described premise
- * carries neither and renders from `description` instead. The checked form
- * renders only when `field` and `comparison` are both present, and
- * `description` then goes unused; a premise missing either half of the
- * checked pair renders as described instead. `state` is what the rule read: `met`,
- * `unmet`, or `unread`. It is absent when the rule never ran, because it was disabled or
- * the premise is only described, and both `unread` and absent render as unknown.
- */
-export interface Premise {
-	readonly field?: FieldPath
-	readonly label?: string
-	readonly description?: string
-	readonly comparison?: Comparison
-	readonly expected?: unknown
-	readonly actual?: unknown
-	readonly state?: CheckState
+/** Represents one slot of an authored message: the field its token names and the value read there. */
+export interface MessageSlot {
+	readonly field: FieldPath
+	readonly actual: unknown
 }
 
 /**
@@ -77,7 +61,9 @@ export interface Premise {
  *
  * @remarks
  * `state` is the state of the ruling's rule, so only `met` applies the ruling's effect. A rule
- * left `unread` is no answer either way, and the pass it sits in reads `referral`.
+ * left `unread` is no answer either way, and the pass it sits in reads `referral`. `message` is
+ * the ruling's authored text split at its tokens, with no empty part, whatever the state.
+ * `checks` is what the rule read, and is empty for a rule that never ran.
  */
 export interface Finding {
 	readonly id: string
@@ -86,17 +72,24 @@ export interface Finding {
 	readonly effect: QualificationEffect
 	readonly scope?: string
 	readonly state: CheckState
-	readonly message?: string
-	readonly premises: readonly Premise[]
+	readonly message?: ReadonlyArray<string | MessageSlot>
+	readonly checks: readonly CheckResult[]
 }
 
-/** Represents one quantitative pass's audit result. */
+/**
+ * Represents one quantitative pass's audit result.
+ *
+ * @remarks
+ * Every member but `id` is the engine's own. `refusals` carry no path of this package's, because
+ * `id` names the pass, and `faults` keep a read of an unread pass's projection as it was read.
+ */
 export interface Derivation {
 	readonly id: string
 	readonly value: number
 	readonly success: boolean
 	readonly trace: readonly string[]
-	readonly errors: readonly string[]
+	readonly refusals: readonly ReasonRefusal[]
+	readonly faults: readonly AuditFault[]
 }
 
 /**
@@ -120,11 +113,11 @@ export interface QualificationDefinition {
  * Represents one subject's complete qualification outcome.
  *
  * @remarks
- * `success` is false exactly when `errors` holds an entry, and then `eligibility` carries at
- * least a `referral`. `faults` names each input the run could not read, with a read of an
- * unread pass's projection replaced by what that pass could not read, and `errors` holds one
- * string per fault plus what no fault can say. `repairs` and `defaulted` report what the door
- * changed.
+ * `success` is false exactly when `refusals` or `faults` holds an entry, and then `eligibility`
+ * carries at least a `referral`. `faults` names each input the run could not read, with a read of
+ * an unread pass's projection replaced by what that pass could not read. `refusals` says why else
+ * the run refused: a pass's carry the pass id at the head of their `path`, and the door's carry no
+ * path. `repairs` and `defaulted` report what the door changed.
  */
 export interface QualificationResult {
 	readonly id: string
@@ -135,7 +128,7 @@ export interface QualificationResult {
 	readonly derivations: readonly Derivation[]
 	readonly success: boolean
 	readonly trace: readonly string[]
-	readonly errors: readonly string[]
+	readonly refusals: readonly ReasonRefusal[]
 	readonly faults: readonly AuditFault[]
 	readonly repairs: readonly AuditFault[]
 	readonly defaulted: readonly FieldPath[]
@@ -173,15 +166,12 @@ export type QualifierEventMap = {
  * @remarks
  * `engine` injects a reason engine that stays caller-owned and is never destroyed; an
  * absent `engine` makes the qualifier create and own one. `validate` runs semantic
- * validation before every qualification. Default: `true`. `labels` overrides the display
- * name of a premise field, keyed by the dot-joined field path `formatField` produces, and
- * takes precedence over a premise's own `label`. `on` carries the initial emitter hooks,
- * and `error` handles a listener throw.
+ * validation before every qualification. Default: `true`. `on` carries the initial emitter
+ * hooks, and `error` handles a listener throw.
  */
 export interface QualifierOptions {
 	readonly engine?: ReasonInterface
 	readonly validate?: boolean
-	readonly labels?: Readonly<Record<string, string>>
 	readonly on?: EmitterHooks<QualifierEventMap>
 	readonly error?: EmitterErrorHandler
 }

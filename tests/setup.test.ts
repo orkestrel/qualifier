@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { createQuantitativeReasoner } from '@orkestrel/reason'
+import { isQualificationDefinition } from '@src/core'
+import { createQuantitativeReasoner, createStaticFactor, isReasonResult } from '@orkestrel/reason'
 import { requireValue } from '@orkestrel/test'
 import * as setup from './setup.js'
 
@@ -84,6 +85,7 @@ describe('qualification fixtures', () => {
 				'buildDottedFieldDefinition',
 				'buildEvidenceSnapshotDefinition',
 				'buildGatesDefinition',
+				'buildMessageDefinition',
 				'buildReferralDefinition',
 				'buildScopedWindDefinition',
 			].sort(),
@@ -124,6 +126,65 @@ describe('qualification fixtures', () => {
 	})
 })
 
+describe('owned runs', () => {
+	it('settles each answer builder with what a case gives', () => {
+		expect(isReasonResult(setup.buildLogicalAnswer())).toBe(true)
+		expect(isReasonResult(setup.buildQuantitativeAnswer())).toBe(true)
+		expect(setup.buildLogicalAnswer({ count: 2 }).count).toBe(2)
+		expect(setup.buildQuantitativeAnswer({ value: 7 }).value).toBe(7)
+	})
+
+	it('requires a verdict that agrees with what the result names', () => {
+		const { result } = setup.runQualification({ x: 1 }, setup.buildGatesDefinition())
+		expect(setup.requireVerdict(result)).toBe(result)
+		const refusals = [{ cause: 'depth', depth: 1 }] as const
+		expect(() => setup.requireVerdict({ ...result, success: true, refusals })).toThrow(
+			'success is true beside 1 refusals',
+		)
+		expect(() =>
+			setup.requireVerdict({ ...result, success: false, refusals: [], faults: [] }),
+		).toThrow('success is false beside 0 refusals and 0 faults')
+	})
+
+	it('collects texts at every depth, its keys when asked, and none under an omitted key', () => {
+		const value = { a: 'x', b: [{ c: 'y' }, 1, null], trace: ['z'] }
+		expect(setup.collectTexts(value, false)).toEqual(['x', 'y', 'z'])
+		expect(setup.collectTexts(value, true, ['trace'])).toEqual(['a', 'x', 'b', 'c', 'y'])
+	})
+
+	it('creates passes a qualification definition admits', () => {
+		for (const pass of [
+			setup.createRulePass(),
+			setup.createAdultPass('equals', true),
+			setup.createFactorPass(createStaticFactor('flat', 1)),
+		]) {
+			const definition = setup.createPassDefinition(pass)
+			expect(isQualificationDefinition(definition)).toBe(true)
+			expect(setup.inspectRulingTargets(definition)).toEqual([])
+		}
+	})
+
+	it('finds a text the run never read, in a finding, a derivation, and a scope', () => {
+		const run = setup.runQualification(
+			{ id: 'risk', total: 1 },
+			setup.buildCapExcessGatesDefinition(),
+		)
+		expect(setup.scanOwnedTexts(run)).toEqual([])
+		const { result } = run
+		const findings = result.findings.map((finding) => ({ ...finding, rule: 'a sentence' }))
+		expect(setup.scanOwnedTexts({ ...run, result: { ...result, findings } })).toEqual([
+			'a sentence',
+		])
+		const refusals = [{ cause: 'thrown', message: 'another sentence' }] as const
+		const derivations = result.derivations.map((derivation) => ({ ...derivation, refusals }))
+		expect(new Set(setup.scanOwnedTexts({ ...run, result: { ...result, derivations } }))).toEqual(
+			new Set(['another sentence']),
+		)
+		const scopes = { 'a scope': 'eligible' } as const
+		expect(setup.scanOwnedTexts({ ...run, result: { ...result, scopes } })).toEqual(['a scope'])
+	})
+})
+
 describe('failing engine', () => {
 	it('answers one shared failing result per subject reasoned', () => {
 		const pass = requireValue(
@@ -138,7 +199,7 @@ describe('failing engine', () => {
 			count: 0,
 			success: false,
 			trace: ['engine trace'],
-			errors: ['engine boom'],
+			refusals: [{ cause: 'definition', group: 'limit' }],
 			faults: [],
 			repairs: [],
 			defaulted: [],
@@ -150,7 +211,7 @@ describe('failing engine', () => {
 		])
 	})
 
-	it('fails every pass with the same trace and error', () => {
+	it('fails every pass with the same trace and refusal', () => {
 		const engine = setup.createFailingEngine()
 		const passes = setup.buildCapExcessGatesDefinition().passes
 		const quantitative = requireValue(passes[0], 'the cap fixture declares a quantitative pass')
@@ -159,7 +220,7 @@ describe('failing engine', () => {
 		const derived = engine.reason({ id: 'subject' }, quantitative)
 		expect(derived.success).toBe(false)
 		expect(derived.trace).toEqual(['engine trace'])
-		expect(derived.errors).toEqual(['engine boom'])
+		expect(derived.refusals).toEqual([{ cause: 'definition', group: 'limit' }])
 		// The failure is the engine's, not the definition's, so a logical pass fails identically.
 		expect(engine.reason({ id: 'subject' }, logical)).toEqual(derived)
 

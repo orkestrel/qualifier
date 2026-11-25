@@ -51,7 +51,7 @@ const qualifier = createQualifier()
 const result = qualifier.qualify({ id: 'risk-1', licensed: false }, definition)
 
 result.eligibility // 'ineligible'
-result.findings[0]?.message // 'A license is required'
+result.findings[0]?.message // ['A license is required']
 result.derivations // [] — no quantitative pass ran
 
 qualifier.destroy()
