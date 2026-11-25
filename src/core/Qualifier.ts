@@ -19,6 +19,7 @@ import type {
 	Subject,
 	SubjectAdmission,
 } from '@orkestrel/reason'
+import { cloneReasonResult } from './cloners.js'
 import { DEFAULT_QUALIFIER_VALIDATE } from './constants.js'
 import { QualifierError } from './errors.js'
 import {
@@ -55,7 +56,6 @@ import {
 	createSubjectDoor,
 	filterUniqueFaults,
 	isContractShape,
-	isReasonResult,
 	scanShape,
 	findDuplicates,
 } from '@orkestrel/reason'
@@ -323,10 +323,11 @@ export class Qualifier implements QualifierInterface {
 			const previous = steps.at(-1)
 			if (previous === undefined) throw new Error('Qualification has no initial step')
 			const evaluated = previous.subject
-			const result = this.#reason(evaluated, pass)
+			// An injected engine answers through an interface, so its result is read once into a copy
+			// this package owns, and everything after reads the copy.
+			const result = cloneReasonResult(this.#reason(evaluated, pass))
 
-			// An injected engine answers through an interface, so its result is read, not trusted.
-			if (!isReasonResult(result)) {
+			if (result === undefined) {
 				refusals.push({ cause: 'malformed', path: [pass.id] })
 				break
 			}

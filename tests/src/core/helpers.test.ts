@@ -3,6 +3,7 @@ import { numberShape, objectShape, stringShape } from '@orkestrel/contract'
 import { describe, expect, it } from 'vitest'
 import {
 	assertSubject,
+	collectAnswerRefusals,
 	collectPassRefusals,
 	combineEligibilities,
 	createQualificationDefinition,
@@ -221,6 +222,45 @@ describe('helpers', () => {
 			})
 			expect(derivation.refusals).not.toBe(refusals)
 			expect(derivation.faults).not.toBe(faults)
+		})
+
+		it('says what the answer contradicts, whatever verdict it claims', () => {
+			const derivation = quantitativeResultToDerivation(
+				'cap',
+				buildQuantitativeAnswer({ value: Number.NaN }),
+			)
+			expect(derivation.success).toBe(false)
+			expect(derivation.refusals).toEqual([{ cause: 'malformed', actual: Number.NaN }])
+			const silent = quantitativeResultToDerivation(
+				'cap',
+				buildQuantitativeAnswer({ success: false }),
+			)
+			expect(silent.refusals).toEqual([{ cause: 'silent' }])
+		})
+	})
+
+	describe('collectAnswerRefusals', () => {
+		it('gives an answer that names itself truly its own refusals, with no path', () => {
+			const refusals = [{ cause: 'required', factor: 'f' }] as const
+			expect(collectAnswerRefusals(buildQuantitativeAnswer())).toEqual([])
+			expect(collectAnswerRefusals(buildLogicalAnswer())).toEqual([])
+			expect(collectAnswerRefusals(buildLogicalAnswer({ success: false, refusals }))).toEqual(
+				refusals,
+			)
+		})
+
+		it('adds what the answer contradicts or leaves out', () => {
+			const refusals = [{ cause: 'required', factor: 'f' }] as const
+			expect(collectAnswerRefusals(buildLogicalAnswer({ refusals }))).toEqual([
+				...refusals,
+				{ cause: 'malformed' },
+			])
+			expect(
+				collectAnswerRefusals(buildQuantitativeAnswer({ refusals, value: Number.NaN })),
+			).toEqual([...refusals, { cause: 'malformed' }, { cause: 'malformed', actual: Number.NaN }])
+			expect(collectAnswerRefusals(buildLogicalAnswer({ success: false }))).toEqual([
+				{ cause: 'silent' },
+			])
 		})
 	})
 
@@ -687,6 +727,21 @@ describe('findMessageTokens', () => {
 		])
 		expect(findMessageTokens('No tokens')).toEqual([])
 		expect(findMessageTokens('{{open')).toEqual([])
+	})
+
+	it('trims the white space around a path and keeps the rest of it', () => {
+		expect(findMessageTokens('{{\t age \n}}{{ a . b }}')).toEqual(['age', 'a . b'])
+	})
+
+	it('reads a token of white space alone as one key, its last character', () => {
+		expect(findMessageTokens('{{ }}{{ \t}}{{  }}')).toEqual([' ', '\t', ' '])
+		expect(findMessageTokens('{{}}')).toEqual([])
+		expect(splitMessage('a {{  }} b {{}}', { ' ': 1 })).toEqual([
+			'a ',
+			{ field: [' '], actual: 1 },
+			' b {{}}',
+		])
+		expect(splitMessage('{{ }}', {})).toEqual([{ field: [' '], actual: undefined }])
 	})
 
 	it('reads the same after the shared pattern has already run', () => {

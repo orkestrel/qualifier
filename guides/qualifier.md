@@ -219,6 +219,7 @@ orchestration and ownership lifecycle.
 | Name                             | Kind     | Signature                                                                                                      | Summary                                                                                                                                                                    |
 | -------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `findUnansweredRules`            | function | `(definition: LogicalDefinition, result: LogicalResult) => readonly string[]`                                  | Finds each rule a logical result does not answer: one it left unread, and an enabled one it omits.                                                                         |
+| `collectAnswerRefusals`          | function | `(result: ReasonResult) => readonly ReasonRefusal[]`                                                           | Collects why an answer refused: the engine's own refusals, and what the answer leaves out or contradicts by itself.                                                        |
 | `collectPassRefusals`            | function | `(pass: QualificationPass, result: ReasonResult) => readonly ReasonRefusal[]`                                  | Collects why a pass refused: the engine's own refusals under the pass id, and what its answer leaves out or contradicts.                                                   |
 | `describeReservedConclusions`    | function | `(definition: QualificationDefinition) => readonly string[]`                                                   | Describes each rule concluding `conclusion`, which a pass's projection reserves for itself.                                                                                |
 | `findMessageTokens`              | function | `(template: string) => readonly string[]`                                                                      | Finds the `{{dotted.path}}` tokens a message template reads.                                                                                                               |
@@ -340,6 +341,16 @@ describeMissingReferences(definition)
 hasReservedKey({ id: 's1', qualification: {} }) // true
 assertSubject({ id: 's1' }) // narrows to Subject; throws QualifierError('MISMATCH') on a reserved key
 ```
+
+### Cloners
+
+The following functions own an untrusted engine's answer:
+
+| Name                | Kind     | Signature                                                                                                                     | Summary                                                                                                      |
+| ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `cloneReasonResult` | function | `(value: unknown) => ReasonResult \| undefined`                                                                               | Copies an untrusted engine's answer, reading each member a verdict rests on once, and admits the copy alone. |
+| `cloneMembers`      | function | `(value: unknown, names: readonly PropertyKey[], clones?: Readonly<Record<string, (member: unknown) => unknown>>) => unknown` | Copies the named members a value has into a plain record, reading each once.                                 |
+| `cloneList`         | function | `(value: unknown, clone?: (entry: unknown) => unknown) => unknown`                                                            | Copies a list, reading its length and each entry once.                                                       |
 
 ### Factories
 
@@ -517,10 +528,13 @@ on a conclusion no rule derived, stops the run.
 A result says why it refused in typed state and holds no sentence of this package:
 `success` is false exactly when `refusals` or `faults` holds an entry, and a fault is never
 repeated as a refusal. A pass's refusals are the engine's own with the pass id at the head of
-their `path`, and a door's carry no path. A `Derivation` holds the engine's own `refusals` and
-`faults`, with no path of this package's, because its `id` names the pass.
+their `path`, and a door's carry no path. A `Derivation` keeps the same rule by itself: its
+`refusals` are the engine's own and what the answer contradicts, with no path of this package's
+because its `id` names the pass, and its `success` is false exactly when its own `refusals` or
+`faults` holds an entry.
 
-An injected engine's answer is checked against itself and its pass, and each contradiction fails
+An injected engine's answer is read once into a copy this package owns, which holds the members
+its contract names. The copy is checked against itself and its pass, and each contradiction fails
 closed as a refusal that stops the run:
 
 | The pass's answer                                             | Refusal                                     |
@@ -548,8 +562,14 @@ the subject its pass read, so a finding's `message` is a list of the authored te
 `MessageSlot` for each token, in order. A slot holds the field its token names, as an array of
 keys, and the raw value there, which is `undefined` for an absent one. An empty text is left out,
 and nothing is formatted: `narrate` of `@orkestrel/interpret` writes each value in its field's
-unit. A finding carries its message in every state, and only a `met` one has happened. The
-following fence reads a token under a pass's projection:
+unit. A finding carries its message in every state, and only a `met` one has happened.
+
+White space around a token's path is trimmed, and the white space inside it stays, so `{{ a . b }}`
+names the keys `a ` and ` b`. A token of white space alone names one key, its last character, so
+`{{ }}` is a slot whose `field` is `[' ']`, and `{{}}` is text. A `shape` on the definition refuses
+a token it does not declare.
+
+The following fence reads a token under a pass's projection:
 
 ```ts
 import { splitMessage } from '@orkestrel/qualifier'
@@ -581,7 +601,8 @@ result.scopes.wind // 'ineligible'
 The caller removes `wind` from the selected scope ids before any downstream
 step. It does not evaluate the wind scope and then suppress its outcome.
 
-A missing scope entry means `eligible`. A scoped `condition` leaves the scope
+A missing scope entry means `eligible` only where `success` is true and the global eligibility is
+`eligible`; otherwise its pass might never have settled. A scoped `condition` leaves the scope
 eligible and contributes evidence a later consumer may act on.
 
 ### Publishing definitions and results
@@ -709,13 +730,18 @@ result.eligibility // 'eligible'
 result.scopes.wind // 'ineligible'
 ```
 
-The caller then filters by scoped eligibility:
+The caller then filters by scoped eligibility, after it checks `success` and the global
+eligibility. A ruling in a pass left unread or refused, or in a pass an unscoped restriction kept
+from running, leaves its scope absent, so an absent scope reads as eligible only after both hold:
 
 ```ts
-const selected = items.filter((item) => {
-	const eligibility = result.scopes[item.id]
-	return eligibility === undefined || eligibility === 'eligible'
-})
+const selected =
+	result.success && result.eligibility === 'eligible'
+		? items.filter((item) => {
+				const eligibility = result.scopes[item.id]
+				return eligibility === undefined || eligibility === 'eligible'
+			})
+		: []
 ```
 
 ### Conditions do not block downstream work
@@ -776,7 +802,8 @@ engine.destroy()
 ```
 
 A finding's `checks` are the ones its rule result carries, so a finding can never disagree with
-the pass that produced it, whether the engine is owned or injected.
+the pass that produced it, whether the engine is owned or injected. An injected engine must leave
+the subject it is handed as it is; one that changes it breaks its contract.
 
 ### Observing
 
@@ -875,7 +902,7 @@ The caller never evaluates an excluded scope merely to discard its outcome:
 ```ts
 const result = qualifier.qualify(subject, definition)
 
-if (result.eligibility !== 'eligible') {
+if (!result.success || result.eligibility !== 'eligible') {
 	return { qualification: result }
 }
 
@@ -901,8 +928,11 @@ A qualification says what it found and why it refused in typed state, and `@orke
 - Hand the definition and the result to `narrate` of `@orkestrel/interpret` where code called `renderPremise`, `renderComparison`, `renderValue`, or `interpolateMessage`. Call `splitMessage` where code needs a message's parts.
 - Put labels in interpret's glossary where the `labels` option of `createQualifier` or the last parameter of `rulingToFinding` carried them.
 - Read the result's own `checks` where code called `checkToPremise` or `ruleToPremises`, and use `isMessageSlot` and `messageSlotShape` with reason's `isCheckResult` and `checkResultShape` where it used `isPremise` and `premiseShape`.
+- Read `Derivation.success` as the derivation's own verdict: it is false exactly when the derivation's `refusals` or `faults` holds an entry, where it repeated what the engine claimed. A `malformed` or `silent` refusal of its answer is among its `refusals`.
+- Check `success` and the global eligibility before reading an absent scope as eligible.
 - Call `findUnansweredRules` where code called `hasUnreadRule`. It also finds an enabled rule the result omits.
 - Expect an injected engine's answer that contradicts itself or its pass to read `referral` with a `malformed` refusal and to stop the run. Earlier releases settled a pass on a success of another reasoning, one that omitted an enabled rule, and one at a value that is not finite, and ran on past a success beside a fault.
+- Expect a result to hold a copy of an injected engine's answer, read once. A member the answer's contract does not name is dropped from its refusals, its rules, and its checks.
 
 ## Tests
 
@@ -919,6 +949,8 @@ Tests mirror the source structure and drive real reasoners.
 - [`tests/src/core/helpers.test.ts`](../tests/src/core/helpers.test.ts) — proves each
   exported helper alone: message splitting, refusal collection, projection, derivation, finding
   and eligibility derivation, reference and warning messages, and engine-error mapping.
+- [`tests/src/core/cloners.test.ts`](../tests/src/core/cloners.test.ts) — proves what an owned
+  copy of an engine's answer holds, carries, drops, and refuses.
 - [`tests/src/core/validators.test.ts`](../tests/src/core/validators.test.ts) — proves each
   guard's posture against cyclic, deeply nested, and prototype-hostile records.
 - [`tests/src/core/factories.test.ts`](../tests/src/core/factories.test.ts) — proves each

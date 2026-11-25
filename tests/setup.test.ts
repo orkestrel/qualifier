@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { isQualificationDefinition } from '@src/core'
 import { createQuantitativeReasoner, createStaticFactor, isReasonResult } from '@orkestrel/reason'
-import { requireValue } from '@orkestrel/test'
+import { createRecorder, requireValue } from '@orkestrel/test'
 import * as setup from './setup.js'
 
 const FIXTURES = setup.collectDefinitionBuilders(setup)
@@ -144,6 +144,30 @@ describe('owned runs', () => {
 		expect(() =>
 			setup.requireVerdict({ ...result, success: false, refusals: [], faults: [] }),
 		).toThrow('success is false beside 0 refusals and 0 faults')
+	})
+
+	it('requires the same of one derivation', () => {
+		const { result } = setup.runQualification({ total: 1 }, setup.buildCapExcessGatesDefinition())
+		const derivation = requireValue(result.derivations[0])
+		expect(setup.requireVerdict(derivation)).toBe(derivation)
+		expect(() => setup.requireVerdict({ ...derivation, success: false })).toThrow(
+			'success is false beside 0 refusals and 0 faults',
+		)
+	})
+
+	it('shifts one member after its first read, and no other', () => {
+		const answer = setup.createShiftingAnswer({ a: 1, b: 2 }, 'a', 3)
+		expect([answer.b, answer.a, answer.a, answer.b, answer.a]).toEqual([2, 1, 3, 2, 3])
+	})
+
+	it('counts each read of an answer by its path, at every depth', () => {
+		const reads = createRecorder<readonly [path: string]>()
+		const answer = setup.createCountedAnswer({ a: { b: [1] } }, reads)
+		const list: unknown = Reflect.get(Object(Reflect.get(answer, 'a')), 'b')
+		expect(Array.isArray(list)).toBe(true)
+		expect(Reflect.get(Object(list), '0')).toBe(1)
+		expect(Reflect.get(answer, 'a')).toEqual({ b: [1] })
+		expect(reads.calls.slice(0, 4)).toEqual([['.a'], ['.a.b'], ['.a.b.0'], ['.a']])
 	})
 
 	it('collects texts at every depth, its keys when asked, and none under an omitted key', () => {

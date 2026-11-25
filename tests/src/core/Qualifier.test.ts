@@ -1,4 +1,5 @@
-import type { ReasonRefusal } from '@orkestrel/reason'
+import type { QuantitativeResult, ReasonRefusal } from '@orkestrel/reason'
+import type { Derivation } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
 	booleanShape,
@@ -39,12 +40,14 @@ import {
 	createStaticFactor,
 	createTransform,
 	isReasonValidationResult,
+	nestRefusals,
 	PROJECTION_NODE_LIMIT,
 	projectValue,
 } from '@orkestrel/reason'
-import { captureError, createRecorder, invokeUnchecked } from '@orkestrel/test'
+import { captureError, createRecorder, invokeUnchecked, requireValue } from '@orkestrel/test'
 import {
 	createCannedEngine,
+	createCountedAnswer,
 	createCountingReason,
 	buildCapExcessGatesDefinition,
 	buildConditionDefinition,
@@ -59,8 +62,10 @@ import {
 	buildScopedWindDefinition,
 	createFailingEngine,
 	createRulePass,
+	createShiftingAnswer,
 	expectNoForbiddenKeys,
 	matchesFieldPath,
+	runQualification,
 } from '../../setup.js'
 
 describe('Qualifier', () => {
@@ -1439,6 +1444,215 @@ describe('Qualifier — what the review broke', () => {
 			qualifier.destroy()
 		},
 	)
+
+	it.each<[string, Partial<QuantitativeResult>, readonly ReasonRefusal[]]>([
+		[
+			'beside a fault',
+			{ faults: [{ reason: 'missing', path: 'x', expected: 'number' }] },
+			[{ cause: 'malformed' }],
+		],
+		[
+			'beside a refusal',
+			{ refusals: [{ cause: 'required', factor: 'f', path: ['inner'] }] },
+			[{ cause: 'required', factor: 'f', path: ['inner'] }, { cause: 'malformed' }],
+		],
+		['at NaN', { value: Number.NaN }, [{ cause: 'malformed', actual: Number.NaN }]],
+		['as a failure that names nothing', { success: false }, [{ cause: 'silent' }]],
+		[
+			'as a failure that names a fault',
+			{ success: false, faults: [{ reason: 'missing', path: 'x', expected: 'number' }] },
+			[],
+		],
+	])(
+		'a derivation says its own verdict of an answer given %s, and so does its event',
+		(_name, overrides, refusals) => {
+			const derived = createRecorder<[Derivation]>()
+			const qualifier = createQualifier({
+				engine: createCannedEngine(buildQuantitativeAnswer(overrides)),
+				validate: false,
+				on: { derive: derived.handler },
+			})
+			const pass = createQuantitativeDefinition('cap', 'Cap', [])
+			const result = qualifier.qualify({}, createQualificationDefinition('d', 'd', [pass]))
+			const [derivation] = result.derivations
+			expect(derivation?.success).toBe(false)
+			expect(derivation?.refusals).toEqual(refusals)
+			expect(derivation?.faults).toEqual(overrides.faults ?? [])
+			expect(derived.calls).toEqual([[derivation]])
+			// The result's are the same refusals, under the pass.
+			expect(result.refusals).toEqual(nestRefusals(refusals, 'cap'))
+			expect(qualificationResultContract.audit(projectQualificationResult(result))).toEqual([])
+			qualifier.destroy()
+		},
+	)
+
+	it.each(
+		[true, false].flatMap((success) =>
+			[[], [{ cause: 'depth', depth: 1 }] as const].flatMap((refusals) =>
+				[[], [{ reason: 'missing', path: 'x', expected: 'number' }] as const].flatMap((faults) =>
+					[1, Number.NaN, Number.NEGATIVE_INFINITY].map((value) => ({
+						success,
+						refusals,
+						faults,
+						value,
+					})),
+				),
+			),
+		),
+	)('a result and its derivation agree with what they name, answered %j', (overrides) => {
+		const pass = createQuantitativeDefinition('cap', 'Cap', [])
+		const { result } = runQualification({}, createQualificationDefinition('d', 'd', [pass]), {
+			engine: createCannedEngine(buildQuantitativeAnswer(overrides)),
+		})
+		const settled =
+			overrides.success &&
+			overrides.refusals.length === 0 &&
+			overrides.faults.length === 0 &&
+			overrides.value === 1
+		expect(result.success).toBe(settled)
+		expect(result.derivations.map((derivation) => derivation.success)).toEqual([settled])
+	})
+
+	it.each<[string, QuantitativeResult, keyof QuantitativeResult, unknown]>([
+		['success, then failure', buildQuantitativeAnswer(), 'success', false],
+		['failure, then success', buildQuantitativeAnswer({ success: false }), 'success', true],
+		['a number, then NaN', buildQuantitativeAnswer(), 'value', Number.NaN],
+		['NaN, then a number', buildQuantitativeAnswer({ value: Number.NaN }), 'value', 1],
+		['no refusal, then one', buildQuantitativeAnswer(), 'refusals', [{ cause: 'depth' }]],
+		[
+			'a refusal, then none',
+			buildQuantitativeAnswer({ success: false, refusals: [{ cause: 'depth' }] }),
+			'refusals',
+			[],
+		],
+		[
+			'a fault, then none',
+			buildQuantitativeAnswer({
+				success: false,
+				faults: [{ reason: 'missing', path: 'x', expected: 'number' }],
+			}),
+			'faults',
+			[],
+		],
+		['its reasoning, then another', buildQuantitativeAnswer(), 'reasoning', 'logical'],
+		['a trace, then no list', buildQuantitativeAnswer({ trace: ['a'] }), 'trace', undefined],
+	])('an answer that reads %s is read once', (_name, answer, member, later) => {
+		const pass = createQuantitativeDefinition('cap', 'Cap', [])
+		const definition = createQualificationDefinition('d', 'd', [pass])
+		const { result } = runQualification({}, definition, {
+			engine: createCannedEngine(createShiftingAnswer(answer, member, later)),
+		})
+		const plain = runQualification({}, definition, { engine: createCannedEngine(answer) })
+		expect(result).toEqual(plain.result)
+	})
+
+	it.each<[string, 'state' | 'id' | 'checks', unknown]>([
+		['state', 'state', 'met'],
+		['id', 'id', 'other'],
+		['checks', 'checks', [{}]],
+	])("a rule's %s is read once", (_name, member, later) => {
+		const rule = { id: 'a', state: 'unmet', premises: ['unmet'], checks: [] } as const
+		const definition = createQualificationDefinition('d', 'd', [createRulePass()], {
+			rulings: [createRuling('a', 'gates', 'a', 'restriction')],
+		})
+		const answer = buildLogicalAnswer({ rules: [createShiftingAnswer(rule, member, later)] })
+		const { result } = runQualification({ x: 1 }, definition, {
+			engine: createCannedEngine(answer),
+		})
+		expect(result.eligibility).toBe('eligible')
+		expect(result.findings.map(({ state, checks }) => [state, checks])).toEqual([['unmet', []]])
+	})
+
+	it('reads no member of an answer twice', () => {
+		const check = {
+			check: createCheck(['x', 'y'], 'equals', 1),
+			state: 'unmet',
+			actual: 2,
+		} as const
+		const answers = [
+			buildQuantitativeAnswer({
+				success: false,
+				trace: ['a', 'b'],
+				refusals: [{ cause: 'required', factor: 'f', path: ['inner'], field: ['x'], actual: {} }],
+				faults: [{ reason: 'missing', path: ['x', 'y'], expected: 'number' }],
+			}),
+			buildLogicalAnswer({
+				trace: ['a'],
+				rules: [{ id: 'a', state: 'unmet', premises: ['unmet'], checks: [check] }],
+			}),
+		]
+		const passes = [createQuantitativeDefinition('cap', 'Cap', []), createRulePass()]
+		for (const [index, answer] of answers.entries()) {
+			const pass = requireValue(passes[index])
+			const reads = createRecorder<readonly [path: string]>()
+			const definition = createQualificationDefinition('d', 'd', [pass], {
+				rulings: pass.reasoning === 'logical' ? [createRuling('a', 'gates', 'a', 'referral')] : [],
+			})
+			const { result } = runQualification({ x: 1 }, definition, {
+				engine: createCannedEngine(createCountedAnswer(answer, reads)),
+			})
+			const plain = runQualification({ x: 1 }, definition, { engine: createCannedEngine(answer) })
+			expect(result).toEqual(plain.result)
+			// A carried value is the engine's own, and the guard alone reads what no verdict does.
+			const paths = reads.calls
+				.map(([path]) => path)
+				.filter((path) => !/^\.(?:groups|repairs|defaulted)\.|\.actual\./.test(path))
+			expect(paths).toContain('.success')
+			expect(paths.filter((path, at) => paths.indexOf(path) !== at)).toEqual([])
+		}
+	})
+
+	it('an answer that throws on being read is malformed, whichever read throws', () => {
+		const members = ['reasoning', 'success', 'trace', 'refusals', 'faults', 'value'] as const
+		for (const member of members) {
+			const answer = Object.defineProperty({ ...buildQuantitativeAnswer() }, member, {
+				get() {
+					throw new Error('blocked read')
+				},
+			})
+			const pass = createQuantitativeDefinition('cap', 'Cap', [])
+			const { result } = runQualification({}, createQualificationDefinition('d', 'd', [pass]), {
+				engine: createCannedEngine(answer),
+			})
+			expect(result.refusals).toEqual([{ cause: 'malformed', path: ['cap'] }])
+		}
+	})
+
+	it('an answer of class instances keeps what its accessors give', () => {
+		const refusal = new (class {
+			get cause() {
+				return 'required' as const
+			}
+			get factor() {
+				return 'f'
+			}
+		})()
+		const answer = buildQuantitativeAnswer({ success: false, refusals: [refusal] })
+		const pass = createQuantitativeDefinition('cap', 'Cap', [])
+		const { result } = runQualification({}, createQualificationDefinition('d', 'd', [pass]), {
+			engine: createCannedEngine(answer),
+		})
+		expect(result.refusals).toEqual([{ cause: 'required', factor: 'f', path: ['cap'] }])
+		expect(result.derivations[0]?.refusals).toEqual([{ cause: 'required', factor: 'f' }])
+	})
+
+	it('an answer the engine changes afterwards leaves the result alone', () => {
+		const refusals: ReasonRefusal[] = [{ cause: 'depth', depth: 1 }]
+		const trace = ['a']
+		const answer = buildQuantitativeAnswer({ success: false, refusals, trace })
+		const pass = createQuantitativeDefinition('cap', 'Cap', [])
+		const { result } = runQualification({}, createQualificationDefinition('d', 'd', [pass]), {
+			engine: createCannedEngine(answer),
+		})
+		Object.assign(requireValue(refusals[0]), { cause: 'thrown' })
+		refusals.push({ cause: 'silent' })
+		trace.push('b')
+		expect(result.refusals).toEqual([{ cause: 'depth', depth: 1, path: ['cap'] }])
+		expect(result.derivations[0]).toMatchObject({
+			trace: ['a'],
+			refusals: [{ cause: 'depth', depth: 1 }],
+		})
+	})
 
 	it('a failed answer keeps the rules it left unread or omitted without another refusal', () => {
 		const refusal = { cause: 'supplied', key: 'x' } as const

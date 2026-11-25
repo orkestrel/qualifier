@@ -22,6 +22,7 @@ import type {
 	ReasonValidationResult,
 	Subject,
 } from '@orkestrel/reason'
+import type { RecorderInterface } from '@orkestrel/test'
 import {
 	createQualificationDefinition,
 	createRuling,
@@ -190,6 +191,41 @@ export function createCountingReason(options: ReasonOptions) {
 export function createCannedEngine(answer: unknown) {
 	return Object.assign(new Reason({ reasoners: [] }), {
 		reason: answerWith.bind(undefined, answer),
+	})
+}
+
+/**
+ * Creates a view of an answer whose member reads one value the first time and another after, as an
+ * untrusted engine's can.
+ */
+export function createShiftingAnswer<T extends object>(
+	answer: T,
+	member: keyof T,
+	later: unknown,
+): T {
+	const reads = createRecorder<[]>()
+	return new Proxy(answer, {
+		get(target, key) {
+			if (key !== member) return Reflect.get(target, key)
+			reads.handler()
+			return reads.count === 1 ? Reflect.get(target, key) : later
+		},
+	})
+}
+
+/** Creates a view of an answer that records the path of each read of it, at every depth. */
+export function createCountedAnswer(
+	answer: object,
+	reads: RecorderInterface<readonly [path: string]>,
+	path = '',
+): object {
+	return new Proxy(answer, {
+		get(target, key) {
+			const value: unknown = Reflect.get(target, key)
+			const place = `${path}.${String(key)}`
+			reads.handler(place)
+			return isObject(value) ? createCountedAnswer(value, reads, place) : value
+		},
 	})
 }
 
@@ -725,13 +761,15 @@ export interface QualifiedRun {
 }
 
 /**
- * Requires a result's `success` to be false exactly when it refuses or faults, so every result a
- * run gives proves it.
+ * Requires a verdict's `success` to be false exactly when it refuses or faults, so every result and
+ * derivation a run gives proves it.
  *
- * @param result - The result
- * @returns The same result
+ * @param result - The result, or one derivation of it
+ * @returns The same value
  */
-export function requireVerdict(result: QualificationResult): QualificationResult {
+export function requireVerdict<
+	T extends Pick<QualificationResult, 'faults' | 'refusals' | 'success'>,
+>(result: T): T {
 	const clean = result.refusals.length === 0 && result.faults.length === 0
 	if (result.success === clean) return result
 	throw new Error(
@@ -753,6 +791,7 @@ export function runQualification(
 	})
 	const qualifier = createQualifier({ engine, validate: false, ...options })
 	const result = requireVerdict(qualifier.qualify(subject, definition))
+	for (const derivation of result.derivations) requireVerdict(derivation)
 	qualifier.destroy()
 	return { definition, subject, result, ...(thrown === undefined ? {} : { thrown }) }
 }

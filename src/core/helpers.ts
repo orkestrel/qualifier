@@ -57,7 +57,8 @@ import {
  * @remarks
  * The text between tokens stays as authored, and an empty text is left out. Each token becomes a
  * {@link MessageSlot} whose `field` is the token's path as an array of keys and whose `actual` is
- * the raw value there, `undefined` for an absent one. Nothing is formatted.
+ * the raw value there, `undefined` for an absent one. Nothing is formatted. The tokens are those
+ * {@link findMessageTokens} finds.
  *
  * @param template - The message template carrying `{{dotted.path}}` tokens
  * @param subject - The record tokens resolve against
@@ -105,8 +106,12 @@ export function projectMessageSlot(slot: MessageSlot): MessageSlot {
 /**
  * Finds the `{{dotted.path}}` tokens a message template reads.
  *
+ * @remarks
+ * White space around a path is trimmed, and the white space inside it stays. A token of white
+ * space alone names one key, its last character, and `{{}}` is text.
+ *
  * @param template - The message template
- * @returns Each token's dotted path, trimmed, in order, repeats included
+ * @returns Each token's dotted path, in order, repeats included
  *
  * @example
  * ```ts
@@ -402,14 +407,54 @@ export function findUnansweredRules(
 }
 
 /**
+ * Collects why an answer refused: the engine's own refusals, and what the answer leaves out or
+ * contradicts by itself.
+ *
+ * @remarks
+ * A failure naming no refusal and no fault is `silent`. A success is `malformed` beside a refusal
+ * or a fault, and at a value that is not finite, held in `actual`.
+ *
+ * @param result - The engine's answer
+ * @returns The refusals, with no path of this package's
+ *
+ * @example
+ * ```ts
+ * import { collectAnswerRefusals } from '@orkestrel/qualifier'
+ *
+ * collectAnswerRefusals({
+ *   reasoning: 'quantitative',
+ *   value: Number.NaN,
+ *   groups: [],
+ *   count: 0,
+ *   success: true,
+ *   trace: [],
+ *   refusals: [],
+ *   faults: [],
+ *   repairs: [],
+ *   defaulted: [],
+ * }) // [{ cause: 'malformed', actual: NaN }]
+ * ```
+ */
+export function collectAnswerRefusals(result: ReasonResult): readonly ReasonRefusal[] {
+	const { refusals, faults, success } = result
+	const named = refusals.length > 0 || faults.length > 0
+	if (!success) return named ? refusals : [{ cause: 'silent' }]
+	const beside: readonly ReasonRefusal[] = named ? [{ cause: 'malformed' }] : []
+	const valued: readonly ReasonRefusal[] =
+		result.reasoning === 'quantitative' && !isFiniteNumber(result.value)
+			? [{ cause: 'malformed', actual: result.value }]
+			: []
+	return [...refusals, ...beside, ...valued]
+}
+
+/**
  * Collects why a pass refused: the engine's own refusals under the pass id, and what its answer
  * leaves out or contradicts.
  *
  * @remarks
  * An injected engine answers through an interface, so its verdict is checked against the rest of
- * its answer. An answer of another reasoning is `malformed`. A failure naming no refusal and no
- * fault is `silent`. A success is `malformed` beside a refusal or a fault, for each rule it does
- * not answer, named in `rule`, and for a value that is not finite, held in `actual`.
+ * its answer, as `collectAnswerRefusals` does, and against its pass. An answer of another
+ * reasoning is `malformed`, and so is a success for each rule it does not answer, named in `rule`.
  *
  * @param pass - The pass the engine ran
  * @param result - The engine's answer
@@ -438,24 +483,20 @@ export function collectPassRefusals(
 	pass: QualificationPass,
 	result: ReasonResult,
 ): readonly ReasonRefusal[] {
-	const path = [pass.id]
-	const own = nestRefusals(result.refusals, pass.id)
-	const named = own.length > 0 || result.faults.length > 0
-	if (result.reasoning !== pass.reasoning) return [...own, { cause: 'malformed', path }]
-	if (!result.success) return named ? own : [{ cause: 'silent', path }]
-	const contradictions: ReadonlyArray<Pick<ReasonRefusal, 'actual' | 'rule'>> = [
-		...(named ? [{}] : []),
-		...(pass.reasoning === 'logical' && result.reasoning === 'logical'
-			? findUnansweredRules(pass, result).map((rule) => ({ rule }))
-			: []),
-		...(result.reasoning === 'quantitative' && !isFiniteNumber(result.value)
-			? [{ actual: result.value }]
-			: []),
-	]
-	return [
-		...own,
-		...contradictions.map((held): ReasonRefusal => ({ cause: 'malformed', path, ...held })),
-	]
+	if (result.reasoning !== pass.reasoning) {
+		return nestRefusals([...result.refusals, { cause: 'malformed' }], pass.id)
+	}
+	const unanswered =
+		result.success && pass.reasoning === 'logical' && result.reasoning === 'logical'
+			? findUnansweredRules(pass, result)
+			: []
+	return nestRefusals(
+		[
+			...collectAnswerRefusals(result),
+			...unanswered.map((rule): ReasonRefusal => ({ cause: 'malformed', rule })),
+		],
+		pass.id,
+	)
 }
 
 /**
@@ -536,6 +577,10 @@ export function projectQualificationResult(result: QualificationResult): JSONVal
 /**
  * Projects a quantitative result into a {@link Derivation} audit record.
  *
+ * @remarks
+ * `refusals` are what `collectAnswerRefusals` collects, and `success` is false exactly when they or
+ * the faults hold an entry, whatever verdict the result claims.
+ *
  * @param id - The pass id
  * @param result - The evaluated quantitative result
  * @returns A fresh derivation
@@ -550,13 +595,15 @@ export function projectQualificationResult(result: QualificationResult): JSONVal
  * ```
  */
 export function quantitativeResultToDerivation(id: string, result: QuantitativeResult): Derivation {
+	const refusals = [...collectAnswerRefusals(result)]
+	const faults = [...result.faults]
 	return {
 		id,
 		value: result.value,
-		success: result.success,
+		success: refusals.length === 0 && faults.length === 0,
 		trace: [...result.trace],
-		refusals: [...result.refusals],
-		faults: [...result.faults],
+		refusals,
+		faults,
 	}
 }
 
@@ -721,8 +768,8 @@ export function combineEligibilities(eligibilities: readonly Eligibility[]): Eli
  *
  * @remarks
  * Only scoped findings that are `met` contribute. Each named scope combines its own
- * findings' impacts by severity. An unmentioned scope is absent (eligible by
- * default at the program layer).
+ * findings' impacts by severity. A scope no finding is met for is absent, which is eligible only
+ * where the run succeeded, because a finding left unread leaves its scope absent too.
  *
  * @param findings - The resolved findings
  * @returns A fresh record of scope to its combined eligibility

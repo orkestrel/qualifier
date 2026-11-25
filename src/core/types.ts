@@ -80,8 +80,10 @@ export interface Finding {
  * Represents one quantitative pass's audit result.
  *
  * @remarks
- * Every member but `id` is the engine's own. `refusals` carry no path of this package's, because
- * `id` names the pass, and `faults` keep a read of an unread pass's projection as it was read.
+ * `success` is false exactly when `refusals` or `faults` holds an entry. `refusals` are the
+ * engine's own, and one for each way its answer contradicts itself or fails and names nothing;
+ * they carry no path of this package's, because `id` names the pass. `faults` are the engine's
+ * own, a read of an unread pass's projection as it was read. `value` and `trace` are the engine's.
  */
 export interface Derivation {
 	readonly id: string

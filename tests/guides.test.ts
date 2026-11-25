@@ -252,6 +252,56 @@ await new GuideCommand({
 			)
 		})
 
+		it('selects what the Scoped exclusion fences claim, and nothing from a run that did not settle', () => {
+			const wind = createLogicalDefinition('wind', 'Wind eligibility', [
+				createRule(
+					'coastal',
+					[createAtom('distance', 'to', 2)],
+					createAtom('blocked', 'equals', true),
+				),
+			])
+			const definition = createQualificationDefinition('property', 'Property eligibility', [wind], {
+				rulings: [
+					createRuling('coastal', 'wind', 'coastal', 'restriction', {
+						scope: 'wind',
+						message: 'Wind coverage is unavailable within two miles of saltwater',
+					}),
+				],
+			})
+			const items = [{ id: 'wind' }, { id: 'exWind' }]
+			const qualifier = createQualifier()
+			const selections = [{ distance: 1.5 }, { distance: 5 }, {}].map((subject) => {
+				const result = qualifier.qualify(subject, definition)
+				const selected =
+					result.success && result.eligibility === 'eligible'
+						? items.filter((item) => {
+								const eligibility = result.scopes[item.id]
+								return eligibility === undefined || eligibility === 'eligible'
+							})
+						: []
+				return [result.eligibility, result.scopes.wind, selected.map((item) => item.id)]
+			})
+
+			expect(selections).toEqual([
+				['eligible', 'ineligible', ['exWind']],
+				['eligible', undefined, ['wind', 'exWind']],
+				['referral', undefined, []],
+			])
+			expect(guideText).toContain("\tresult.success && result.eligibility === 'eligible'\n")
+			// Every fence that reads an absent scope as eligible checks the verdict first.
+			const reads = guideText.split(
+				"return eligibility === undefined || eligibility === 'eligible'",
+			)
+			expect(reads.length).toBeGreaterThan(1)
+			for (const before of reads.slice(0, -1)) {
+				expect(before.slice(before.lastIndexOf('```ts'))).toMatch(
+					/\b(?:result|qualification)\.success\b/,
+				)
+			}
+
+			qualifier.destroy()
+		})
+
 		it('returns what the Patterns fence claims', () => {
 			const cap = createQuantitativeDefinition('cap', 'TIV cap', [
 				createFactorGroup('limit', 'sum', [createStaticFactor('base', 1_000_000)]),
