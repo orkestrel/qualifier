@@ -19,7 +19,7 @@ describe('qualifier — every refused run names a cause', () => {
 		expect(Object.keys(REFUSED_QUALIFICATIONS).sort()).toEqual([...REASON_REFUSAL_CAUSES].sort())
 	})
 
-	it.each(REASON_REFUSAL_CAUSES)('%s, under its pass', (cause) => {
+	it.each(REASON_REFUSAL_CAUSES)('nests %s under its pass', (cause) => {
 		const { definition, result } = REFUSED_QUALIFICATIONS[cause]()
 		const passes = definition.passes.map((pass) => pass.id)
 		expect(result.success).toBe(false)
@@ -32,7 +32,7 @@ describe('qualifier — every refused run names a cause', () => {
 		expect(qualificationResultContract.audit(projectQualificationResult(result))).toEqual([])
 	})
 
-	it('a faulted input is a fault and nothing else', () => {
+	it('reports a faulted input as a fault and nothing else', () => {
 		for (const run of FAULTED_QUALIFICATIONS) {
 			const { result } = run()
 			expect(result.faults).not.toEqual([])
@@ -44,7 +44,7 @@ describe('qualifier — every refused run names a cause', () => {
 })
 
 describe('qualifier — the ownership proof: a result holds no sentence of this package', () => {
-	it('every text of a passing run is one it read', () => {
+	it('reads every text of a passing run from its inputs', () => {
 		for (const run of PASSED_QUALIFICATIONS) {
 			const passed = run()
 			expect(passed.result.success).toBe(true)
@@ -56,18 +56,23 @@ describe('qualifier — the ownership proof: a result holds no sentence of this 
 		expect(slots).not.toEqual([])
 	})
 
-	it('every text of a faulted run is one it read', () => {
+	it('reads every text of a faulted run from its inputs', () => {
 		for (const run of FAULTED_QUALIFICATIONS) expect(scanOwnedTexts(run())).toEqual([])
 	})
 
-	it.each(REASON_REFUSAL_CAUSES)('every text of a run refused as %s is one it read', (cause) => {
-		const refused = REFUSED_QUALIFICATIONS[cause]()
-		expect(scanOwnedTexts(refused)).toEqual([])
-		const messages = refused.result.refusals.flatMap((refusal) => refusal.message ?? [])
-		expect(new Set(messages)).toEqual(new Set(refused.thrown === undefined ? [] : [refused.thrown]))
-	})
+	it.each(REASON_REFUSAL_CAUSES)(
+		'reads every text of a run refused as %s from its inputs',
+		(cause) => {
+			const refused = REFUSED_QUALIFICATIONS[cause]()
+			expect(scanOwnedTexts(refused)).toEqual([])
+			const messages = refused.result.refusals.flatMap((refusal) => refusal.message ?? [])
+			expect(new Set(messages)).toEqual(
+				new Set(refused.thrown === undefined ? [] : [refused.thrown]),
+			)
+		},
+	)
 
-	it('the scan can fail: a prefixed message, a prefixed path, and a filled message are found', () => {
+	it('finds a prefixed message, a prefixed path, and a filled message when scanning owned texts', () => {
 		const thrown = REFUSED_QUALIFICATIONS.thrown()
 		const refusal = requireValue(thrown.result.refusals[0])
 		const message = `tier: ${refusal.message}`
@@ -84,7 +89,7 @@ describe('qualifier — the ownership proof: a result holds no sentence of this 
 		)
 	})
 
-	it('the barrel exports no name that renders or interpolates', () => {
+	it('exports no name that renders or interpolates from the barrel', () => {
 		const names = Object.keys(barrel)
 		expect(names).toContain('createQualifier')
 		expect(names.filter((name) => /^(?:render|interpolate)/.test(name))).toEqual([])

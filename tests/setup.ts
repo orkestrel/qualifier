@@ -2,8 +2,10 @@ import type { FieldPath } from '@orkestrel/contract'
 import type {
 	Finding,
 	QualificationDefinition,
+	QualificationEffect,
 	QualificationPass,
 	QualificationResult,
+	QualifierInterface,
 	QualifierOptions,
 } from '@src/core'
 import type {
@@ -22,11 +24,12 @@ import type {
 	ReasonValidationResult,
 	Subject,
 } from '@orkestrel/reason'
-import type { RecorderInterface } from '@orkestrel/test'
+import type { MatrixCase, MatrixSubject, RecorderInterface, StateScenario } from '@orkestrel/test'
 import {
 	createQualificationDefinition,
 	createRuling,
 	isQualificationDefinition,
+	isQualifierError,
 	QUALIFICATION_KEY,
 } from '@src/core'
 import {
@@ -60,7 +63,7 @@ import {
 	QUALIFICATION_EFFECTS,
 } from '@src/core'
 import { Emitter } from '@orkestrel/emitter'
-import { createRecorder } from '@orkestrel/test'
+import { captureError, createRecorder } from '@orkestrel/test'
 import {
 	CHECK_STATES,
 	createAtom,
@@ -1075,4 +1078,427 @@ export function matchesFieldPath(
 		)
 	}
 	return field === expected.join('.')
+}
+
+/** Lists the door admission values modeled by the eligibility matrix. */
+export const ELIGIBILITY_DOOR_VALUES = ['admitted', 'refused'] as const
+
+/** Lists the pass status values modeled by the eligibility matrix. */
+export const ELIGIBILITY_PASS_STATUSES = ['settled', 'faulted', 'refused'] as const
+
+/** Lists the ruling scope classifications modeled by the eligibility matrix. */
+export const ELIGIBILITY_RULING_SCOPES = ['global', 'scoped', 'absent'] as const
+
+/** Lists the rule states modeled by the eligibility matrix. */
+export const ELIGIBILITY_RULE_STATES = ['met', 'unmet', 'unread', 'absent'] as const
+
+/** Lists the ruling effects (plus `absent`) modeled by the eligibility matrix. */
+export const ELIGIBILITY_RULING_EFFECTS = [...QUALIFICATION_EFFECTS, 'absent'] as const
+
+/** Lists the lifecycle states of a `Qualifier` instance. */
+export const QUALIFIER_LIFECYCLE_STATES = ['active', 'destroyed'] as const
+
+/** Lists the lifecycle events (methods) of a `Qualifier` instance. */
+export const QUALIFIER_LIFECYCLE_EVENTS = ['qualify', 'validate', 'destroy'] as const
+
+/** Lists the call outcomes of the `Qualifier` lifecycle matrix. */
+export const QUALIFIER_LIFECYCLE_OUTCOMES = [
+	'result',
+	'validation',
+	'destroyed',
+	'refused',
+] as const
+
+/** Represents one `Qualifier` lifecycle state. */
+export type QualifierLifecycleState = (typeof QUALIFIER_LIFECYCLE_STATES)[number]
+
+/** Represents one `Qualifier` lifecycle event. */
+export type QualifierLifecycleEvent = (typeof QUALIFIER_LIFECYCLE_EVENTS)[number]
+
+/** Carries the live entity and recorded outcomes for a lifecycle state scenario. */
+export interface QualifierLifecycleContext {
+	readonly qualifier: QualifierInterface
+	readonly definition: QualificationDefinition
+	readonly destroyed: RecorderInterface<readonly []>
+	readonly outcomes: string[]
+}
+
+interface EligibilityCaseSpec {
+	readonly label: string
+	readonly subject: MatrixSubject
+	readonly run: () => QualificationResult
+}
+
+function buildEligibilityProbePass(): QuantitativeDefinition {
+	return createQuantitativeDefinition('after', 'After', [
+		createFactorGroup('total', 'sum', [createStaticFactor('base', 1)]),
+	])
+}
+
+function buildEligibilityMatrixSpecs(): readonly EligibilityCaseSpec[] {
+	const after = buildEligibilityProbePass()
+	const shapedGates = createLogicalDefinition('gates', 'Gates', [
+		createRule('r', [createAtom('age', 'from', 18)], createAtom('ok', 'equals', true)),
+	])
+	const refusedPass = createAdultPass('above', 5)
+	const plainGates = createLogicalDefinition('gates', 'Gates', [
+		createRule('r', [createAtom('x', 'equals', 1)], createAtom('ok', 'equals', true)),
+	])
+	const mixedFaultGates = createLogicalDefinition('gates', 'Gates', [
+		createRule('missing', [createAtom('missing', 'above', 0)], createAtom('m', 'equals', true)),
+		createRule('r', [createAtom('x', 'equals', 1)], createAtom('ok', 'equals', true)),
+	])
+	const effects: readonly QualificationEffect[] = QUALIFICATION_EFFECTS
+	const scopedEntries = (['global', 'scoped'] as const).flatMap((rulingScope) => {
+		const scopeOption = rulingScope === 'scoped' ? { scope: 'wind' } : {}
+		return effects.flatMap((effect): readonly EligibilityCaseSpec[] => {
+			const ruling = createRuling('r', 'gates', 'r', effect, scopeOption)
+			const settledDefinition = createQualificationDefinition('d', 'D', [plainGates, after], {
+				rulings: [ruling],
+			})
+			const faultedDefinition = createQualificationDefinition('d', 'D', [mixedFaultGates, after], {
+				rulings: [ruling],
+			})
+			const unreadRuling = createRuling('missing', 'gates', 'missing', effect, scopeOption)
+			const unreadDefinition = createQualificationDefinition('d', 'D', [mixedFaultGates, after], {
+				rulings: [unreadRuling],
+			})
+			return [
+				{
+					label: `settled ${rulingScope} unmet ${effect}`,
+					subject: {
+						door: 'admitted',
+						passStatus: 'settled',
+						rulingScope,
+						ruleState: 'unmet',
+						rulingEffect: effect,
+					},
+					run: () => runEligibilityScenarioResult({ x: 2 }, settledDefinition),
+				},
+				{
+					label: `settled ${rulingScope} met ${effect}`,
+					subject: {
+						door: 'admitted',
+						passStatus: 'settled',
+						rulingScope,
+						ruleState: 'met',
+						rulingEffect: effect,
+					},
+					run: () => runEligibilityScenarioResult({ x: 1 }, settledDefinition),
+				},
+				{
+					label: `faulted ${rulingScope} unmet ${effect}`,
+					subject: {
+						door: 'admitted',
+						passStatus: 'faulted',
+						rulingScope,
+						ruleState: 'unmet',
+						rulingEffect: effect,
+					},
+					run: () => runEligibilityScenarioResult({ x: 2 }, faultedDefinition),
+				},
+				{
+					label: `faulted ${rulingScope} unread ${effect}`,
+					subject: {
+						door: 'admitted',
+						passStatus: 'faulted',
+						rulingScope,
+						ruleState: 'unread',
+						rulingEffect: effect,
+					},
+					run: () => runEligibilityScenarioResult({ x: 1 }, unreadDefinition),
+				},
+				{
+					label: `faulted ${rulingScope} met ${effect}`,
+					subject: {
+						door: 'admitted',
+						passStatus: 'faulted',
+						rulingScope,
+						ruleState: 'met',
+						rulingEffect: effect,
+					},
+					run: () => runEligibilityScenarioResult({ x: 1 }, faultedDefinition),
+				},
+			]
+		})
+	})
+	return [
+		{
+			label: 'door refused',
+			subject: {
+				door: 'refused',
+				passStatus: 'refused',
+				rulingScope: 'absent',
+				ruleState: 'absent',
+				rulingEffect: 'absent',
+			},
+			run: () =>
+				runEligibilityScenarioResult(
+					{},
+					createQualificationDefinition('d', 'D', [shapedGates, after], {
+						rulings: [createRuling('r', 'gates', 'r', 'restriction')],
+						shape: objectShape({ age: numberShape() }),
+					}),
+				),
+		},
+		{
+			label: 'pass refused',
+			subject: {
+				door: 'admitted',
+				passStatus: 'refused',
+				rulingScope: 'global',
+				ruleState: 'unread',
+				rulingEffect: 'restriction',
+			},
+			run: () =>
+				runEligibilityScenarioResult(
+					{ age: 10 },
+					createQualificationDefinition('d', 'D', [refusedPass, after], {
+						rulings: [createRuling('ok', 'tier', 'ok', 'restriction')],
+					}),
+					false,
+				),
+		},
+		{
+			label: 'settled without rulings',
+			subject: {
+				door: 'admitted',
+				passStatus: 'settled',
+				rulingScope: 'absent',
+				ruleState: 'absent',
+				rulingEffect: 'absent',
+			},
+			run: () =>
+				runEligibilityScenarioResult(
+					{ x: 1 },
+					createQualificationDefinition('d', 'D', [plainGates, after]),
+				),
+		},
+		{
+			label: 'faulted without rulings',
+			subject: {
+				door: 'admitted',
+				passStatus: 'faulted',
+				rulingScope: 'absent',
+				ruleState: 'absent',
+				rulingEffect: 'absent',
+			},
+			run: () =>
+				runEligibilityScenarioResult(
+					{},
+					createQualificationDefinition('d', 'D', [plainGates, after]),
+				),
+		},
+		...scopedEntries,
+	]
+}
+
+function runEligibilityScenarioResult(
+	subject: Subject,
+	definition: QualificationDefinition,
+	validate = true,
+): QualificationResult {
+	const qualifier = createQualifier({ validate })
+	try {
+		return qualifier.qualify(subject, definition)
+	} finally {
+		qualifier.destroy()
+	}
+}
+
+/** Projects a live `QualificationResult` into the eligibility matrix outcome keys. */
+export function observeEligibilityCase(result: QualificationResult): MatrixSubject {
+	return {
+		eligibility: result.eligibility,
+		scoped: result.scopes.wind ?? 'absent',
+		continues: result.derivations.some((entry) => entry.id === 'after') ? 'yes' : 'no',
+	}
+}
+
+/** Drives every eligibility matrix scenario through a real `Qualifier` and returns `MatrixCase` rows. */
+export function buildEligibilityMatrixCases(): readonly MatrixCase[] {
+	return buildEligibilityMatrixSpecs().map((spec) => ({
+		label: spec.label,
+		subject: spec.subject,
+		observed: observeEligibilityCase(spec.run()),
+	}))
+}
+
+/** Creates a fresh `Qualifier` context for lifecycle state-scenario execution. */
+export function createLifecycleContext(): QualifierLifecycleContext {
+	const destroyed = createRecorder<readonly []>()
+	const qualifier = createQualifier({ on: { destroy: destroyed.handler } })
+	return {
+		qualifier,
+		definition: buildGatesDefinition(),
+		destroyed,
+		outcomes: [],
+	}
+}
+
+/** Observes one `(from, event)` pair against a fresh real `Qualifier` instance. */
+export function observeLifecycleOutcome(
+	from: QualifierLifecycleState,
+	event: QualifierLifecycleEvent,
+): Readonly<{ to: QualifierLifecycleState; outcome: string }> {
+	const context = createLifecycleContext()
+	if (from === 'destroyed') context.qualifier.destroy()
+	const outcome = driveLifecycleEvent(context, event)
+	const postRefusal = captureError(() => context.qualifier.validate(context.definition))
+	const to: QualifierLifecycleState =
+		event === 'destroy' || isQualifierError(postRefusal) ? 'destroyed' : 'active'
+	context.qualifier.destroy()
+	return { to, outcome }
+}
+
+function driveLifecycleEvent(
+	context: QualifierLifecycleContext,
+	event: QualifierLifecycleEvent,
+): string {
+	if (event === 'destroy') {
+		context.qualifier.destroy()
+		return 'destroyed'
+	}
+	const thrown = captureError(() =>
+		event === 'qualify'
+			? context.qualifier.qualify({ licensed: true }, context.definition)
+			: context.qualifier.validate(context.definition),
+	)
+	if (thrown !== undefined) {
+		if (isQualifierError(thrown) && thrown.code === 'DESTROYED') return 'refused'
+		throw thrown
+	}
+	return event === 'qualify' ? 'result' : 'validation'
+}
+
+/** Drives every `(from, event)` lifecycle pair through real `Qualifier` calls and returns `MatrixCase` rows. */
+export function buildLifecycleMatrixCases(): readonly MatrixCase[] {
+	return QUALIFIER_LIFECYCLE_STATES.flatMap((from) =>
+		QUALIFIER_LIFECYCLE_EVENTS.map((event) => {
+			const observed = observeLifecycleOutcome(from, event)
+			return {
+				label: `${from} -> ${event}`,
+				subject: { from, event },
+				observed,
+			}
+		}),
+	)
+}
+
+/** Builds sequential `StateScenario` transitions proving the `Qualifier` lifecycle statechart. */
+export function buildLifecycleScenarios(): ReadonlyArray<
+	StateScenario<QualifierLifecycleState, QualifierLifecycleEvent, QualifierLifecycleContext>
+> {
+	return [
+		{
+			transition: {
+				name: 'active qualify stays active',
+				from: 'active',
+				event: 'qualify',
+				to: 'active',
+			},
+			arrange: () => {},
+			act: (context) => {
+				context.outcomes.push(driveLifecycleEvent(context, 'qualify'))
+			},
+			assert: (context) => {
+				const last = context.outcomes.at(-1)
+				if (last !== 'result') throw new Error(`Expected result, got ${String(last)}`)
+				if (context.destroyed.count !== 0)
+					throw new Error('Expected active qualifier not destroyed')
+			},
+		},
+		{
+			transition: {
+				name: 'active validate stays active',
+				from: 'active',
+				event: 'validate',
+				to: 'active',
+			},
+			arrange: () => {},
+			act: (context) => {
+				context.outcomes.push(driveLifecycleEvent(context, 'validate'))
+			},
+			assert: (context) => {
+				const last = context.outcomes.at(-1)
+				if (last !== 'validation') throw new Error(`Expected validation, got ${String(last)}`)
+				if (context.destroyed.count !== 0)
+					throw new Error('Expected active qualifier not destroyed')
+			},
+		},
+		{
+			transition: {
+				name: 'active destroy enters destroyed',
+				from: 'active',
+				event: 'destroy',
+				to: 'destroyed',
+			},
+			arrange: () => {},
+			act: (context) => {
+				context.outcomes.push(driveLifecycleEvent(context, 'destroy'))
+			},
+			assert: (context) => {
+				const last = context.outcomes.at(-1)
+				if (last !== 'destroyed') throw new Error(`Expected destroyed, got ${String(last)}`)
+				if (context.destroyed.count !== 1) throw new Error('Expected destroy event once')
+			},
+		},
+		{
+			transition: {
+				name: 'destroyed qualify refuses and stays destroyed',
+				from: 'destroyed',
+				event: 'qualify',
+				to: 'destroyed',
+			},
+			arrange: (context) => {
+				context.qualifier.destroy()
+			},
+			act: (context) => {
+				context.outcomes.push(driveLifecycleEvent(context, 'qualify'))
+			},
+			assert: (context) => {
+				const last = context.outcomes.at(-1)
+				if (last !== 'refused') throw new Error(`Expected refused, got ${String(last)}`)
+				if (context.destroyed.count !== 1) throw new Error('Expected destroy count to stay 1')
+			},
+		},
+		{
+			transition: {
+				name: 'destroyed validate refuses and stays destroyed',
+				from: 'destroyed',
+				event: 'validate',
+				to: 'destroyed',
+			},
+			arrange: (context) => {
+				context.qualifier.destroy()
+			},
+			act: (context) => {
+				context.outcomes.push(driveLifecycleEvent(context, 'validate'))
+			},
+			assert: (context) => {
+				const last = context.outcomes.at(-1)
+				if (last !== 'refused') throw new Error(`Expected refused, got ${String(last)}`)
+				if (context.destroyed.count !== 1) throw new Error('Expected destroy count to stay 1')
+			},
+		},
+		{
+			transition: {
+				name: 'destroyed destroy stays destroyed idempotently',
+				from: 'destroyed',
+				event: 'destroy',
+				to: 'destroyed',
+			},
+			arrange: (context) => {
+				context.qualifier.destroy()
+			},
+			act: (context) => {
+				context.outcomes.push(driveLifecycleEvent(context, 'destroy'))
+			},
+			assert: (context) => {
+				const last = context.outcomes.at(-1)
+				if (last !== 'destroyed') throw new Error(`Expected destroyed, got ${String(last)}`)
+				if (context.destroyed.count !== 1) throw new Error('Expected destroy count to stay 1')
+			},
+		},
+	]
 }

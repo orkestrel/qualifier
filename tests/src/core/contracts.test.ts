@@ -12,7 +12,7 @@ import { buildQualifierContractCases } from '../../setup.js'
 
 describe('standing guard contract table', () => {
 	const table = buildQualifierContractCases()
-	it('canonical positives and negative controls declare their direction and projection', () => {
+	it('declares direction and projection for canonical positives and negative controls', () => {
 		for (const row of table.definitions) {
 			expect(row.direction).toBe('is implies guard')
 			expect(row.project).toBeUndefined()
@@ -38,7 +38,7 @@ describe('standing guard contract table', () => {
 			expect(row.guard({ ...row.positive, foreign: true })).toBe(true)
 		}
 	})
-	it.each(table.definitions)('$name: generated admissions imply guard without discards', (row) => {
+	it.each(table.definitions)('implies guard without discards for $name', (row) => {
 		const outcomes = Array.from({ length: 100 }, (_, seed) => {
 			const value = row.wire.generate(seededRandom(seed))
 			return { seed, admitted: row.wire.is(value), guarded: row.guard(value) }
@@ -55,7 +55,7 @@ describe('standing guard contract table', () => {
 			expect(isQualificationDefinition(value)).toBe(false)
 		}
 	})
-	it('producer success, unread and repaired outcomes cross after projection', () => {
+	it('crosses producer success, unread, and repaired outcomes after projection', () => {
 		const pass = createLogicalDefinition('p', 'P', [
 			createRule('r', [createAtom('x', 'above', 0)], createAtom('ok', 'equals', true)),
 		])
@@ -77,7 +77,7 @@ describe('standing guard contract table', () => {
 			qualifier.destroy()
 		}
 	})
-	it('audit fault shape preserves hinted fault fields', () => {
+	it('preserves hinted fault fields on audit fault shape', () => {
 		const row = table.results[0]
 		if (row === undefined) throw new Error('Missing result row')
 		const fault = { reason: 'variant', path: ['x'], variants: 2, key: 'kind', expected: ['a', 'b'] }

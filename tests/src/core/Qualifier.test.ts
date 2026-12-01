@@ -104,18 +104,15 @@ describe('Qualifier', () => {
 			'non-JSON metadata',
 			{ id: 'd', name: 'Definition', passes: [], metadata: { value: Number.NaN } },
 		],
-	])(
-		'with validation off, refuses %s as DEFINITION rather than TypeError',
-		(_label, definition) => {
-			const qualifier = createQualifier({ validate: false })
-			const error = captureError(() =>
-				invokeUnchecked<unknown>(qualifier, qualifier.qualify, [{ x: 1 }, definition]),
-			)
-			expect(isQualifierError(error)).toBe(true)
-			expect(error).toMatchObject({ code: 'DEFINITION' })
-			qualifier.destroy()
-		},
-	)
+	])('refuses %s as DEFINITION rather than TypeError with validation off', (_label, definition) => {
+		const qualifier = createQualifier({ validate: false })
+		const error = captureError(() =>
+			invokeUnchecked<unknown>(qualifier, qualifier.qualify, [{ x: 1 }, definition]),
+		)
+		expect(isQualifierError(error)).toBe(true)
+		expect(error).toMatchObject({ code: 'DEFINITION' })
+		qualifier.destroy()
+	})
 
 	describe('referral finding and message slots', () => {
 		it('produces an applied referral finding with its message split and its checks', () => {
@@ -903,7 +900,7 @@ describe('Qualifier', () => {
 		})
 	})
 
-	describe('QualifierError context', () => {
+	describe('error context on QualifierError', () => {
 		it('reads each context member off a caught error without narrowing', () => {
 			const cause = new Error('engine')
 			const definition = new QualifierError('DEFINITION', 'invalid', { definition: 'bad' })
@@ -946,7 +943,7 @@ describe('Qualifier — refusing what it cannot read', () => {
 	const gates = createLogicalDefinition('gates', 'Gates', [createRule('credit', [ask], flagged)])
 	const refer = createRuling('credit', 'gates', 'credit', 'restriction')
 
-	it('a pass left unread reads referral, names the field, and marks the finding unread', () => {
+	it('returns referral, names the field, and marks the finding unread when a pass is unread', () => {
 		const qualifier = createQualifier()
 		const definition = createQualificationDefinition('d', 'd', [gates], { rulings: [refer] })
 		const result = qualifier.qualify({}, definition)
@@ -958,7 +955,7 @@ describe('Qualifier — refusing what it cannot read', () => {
 		qualifier.destroy()
 	})
 
-	it('the run goes on past an unread pass, so a later restriction outranks its referral', () => {
+	it('continues past an unread pass so a later restriction outranks its referral', () => {
 		const qualifier = createQualifier()
 		const later = createLogicalDefinition('later', 'Later', [
 			createRule('roof', [createAtom('roof', 'equals', false)], blocked),
@@ -973,7 +970,7 @@ describe('Qualifier — refusing what it cannot read', () => {
 		qualifier.destroy()
 	})
 
-	it('a read of an unread pass names what that pass could not read', () => {
+	it('names what an unread pass could not read when a later pass reads its projection', () => {
 		const qualifier = createQualifier()
 		const later = createLogicalDefinition('later', 'Later', [
 			createRule(
@@ -989,7 +986,7 @@ describe('Qualifier — refusing what it cannot read', () => {
 		qualifier.destroy()
 	})
 
-	it('a derivation keeps its own faults, a read of an unread pass as it was read', () => {
+	it('keeps a derivation fault over an unread pass as it was read', () => {
 		const qualifier = createQualifier()
 		const score = createQuantitativeDefinition('score', 'Score', [
 			createFactorGroup('g', 'sum', [createFieldFactor('f', 'points')]),
@@ -1010,7 +1007,7 @@ describe('Qualifier — refusing what it cannot read', () => {
 		qualifier.destroy()
 	})
 
-	it('a missing input never scores as zero: a derived score projects nothing', () => {
+	it('projects nothing for a missing quantitative input instead of scoring zero', () => {
 		const qualifier = createQualifier()
 		const score = createQuantitativeDefinition('score', 'Score', [
 			createFactorGroup('g', 'sum', [createFieldFactor('f', 'points')]),
@@ -1027,7 +1024,7 @@ describe('Qualifier — refusing what it cannot read', () => {
 		qualifier.destroy()
 	})
 
-	it('a settled pass projects false for what it did not fire, so a later read settles', () => {
+	it('projects false for unfired rules on a settled pass so a later read settles', () => {
 		const qualifier = createQualifier()
 		const later = createLogicalDefinition('later', 'Later', [
 			createRule(
@@ -1045,7 +1042,7 @@ describe('Qualifier — refusing what it cannot read', () => {
 		qualifier.destroy()
 	})
 
-	it('a refusal stops the run', () => {
+	it('stops the run on a pass refusal', () => {
 		const qualifier = createQualifier({ validate: false })
 		const bad = createLogicalDefinition('bad', 'Bad', [
 			createRule('reads', [createAtom('derived', 'above', 1)], createAtom('out', 'equals', true)),
@@ -1069,7 +1066,7 @@ describe('Qualifier — refusing what it cannot read', () => {
 })
 
 describe('Qualifier — checks are what the rule read', () => {
-	it('a check on a key derived in the same pass reads the final overlay', () => {
+	it('reads the final overlay for a check on a key derived in the same pass', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('adult', [createAtom('age', 'from', 18)], createAtom('adult', 'equals', true)),
@@ -1085,7 +1082,7 @@ describe('Qualifier — checks are what the rule read', () => {
 		qualifier.destroy()
 	})
 
-	it('a check on an unread input reads unread', () => {
+	it('reports unread for a check on an unread input', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('r', [createAtom('age', 'from', 18)], createAtom('ok', 'equals', true)),
@@ -1106,7 +1103,7 @@ describe('Qualifier — the door', () => {
 	const shape = objectShape({ age: numberShape(), licensed: optionalShape(booleanShape()) })
 	const definition = createQualificationDefinition('d', 'd', [pass], { rulings: [ruling], shape })
 
-	it('a subject the shape refuses reads referral with its faults, and no pass runs', () => {
+	it('returns referral with its faults and runs no pass when the shape refuses the subject', () => {
 		const qualifier = createQualifier()
 		const result = qualifier.qualify({ age: 30, agee: 1 }, definition)
 		expect(result.eligibility).toBe('referral')
@@ -1117,7 +1114,7 @@ describe('Qualifier — the door', () => {
 		qualifier.destroy()
 	})
 
-	it('a door refusal carries no path, because no pass ran', () => {
+	it('emits no path on a door refusal because no pass ran', () => {
 		const qualifier = createQualifier()
 		const edited = { ...definition }
 		qualifier.qualify({ age: 30 }, edited)
@@ -1134,7 +1131,7 @@ describe('Qualifier — the door', () => {
 		qualifier.destroy()
 	})
 
-	it('a lossless repair reaches the passes and is reported', () => {
+	it('forwards a losslessly repaired subject to passes and reports the repair', () => {
 		const qualifier = createQualifier()
 		const result = qualifier.qualify({ age: '30' }, definition)
 		expect(result.success).toBe(true)
@@ -1143,7 +1140,7 @@ describe('Qualifier — the door', () => {
 		qualifier.destroy()
 	})
 
-	it('a default fills through the door and is reported', () => {
+	it('fills a default through the door and reports it', () => {
 		const qualifier = createQualifier()
 		const filled = objectShape({
 			age: numberShape(),
@@ -1165,7 +1162,7 @@ describe('Qualifier — the door', () => {
 describe('Qualifier — validate reads each pass through the engine', () => {
 	const okay = createAtom('ok', 'equals', true)
 
-	it('an error in a pass carries its id', () => {
+	it('prefixes a pass validation error with the pass id', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('r', [createCompound('and', [])], okay),
@@ -1175,7 +1172,7 @@ describe('Qualifier — validate reads each pass through the engine', () => {
 		qualifier.destroy()
 	})
 
-	it('qualify refuses it before any pass runs', () => {
+	it('throws DEFINITION before any pass runs when pass validation fails', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('r', [createCompound('not', [])], okay),
@@ -1187,7 +1184,7 @@ describe('Qualifier — validate reads each pass through the engine', () => {
 		qualifier.destroy()
 	})
 
-	it('a pass may carry no shape, because the subject it reads holds qualification too', () => {
+	it('rejects a pass that carries its own shape', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition(
 			'gates',
@@ -1201,7 +1198,7 @@ describe('Qualifier — validate reads each pass through the engine', () => {
 		qualifier.destroy()
 	})
 
-	it('a shape on the definition must stand, and declare every message token', () => {
+	it('validates the definition shape and requires every message token to be declared', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('r', [createAtom('age', 'from', 18)], okay),
@@ -1220,7 +1217,7 @@ describe('Qualifier — validate reads each pass through the engine', () => {
 		qualifier.destroy()
 	})
 
-	it('a definition validates once, remembered by identity', () => {
+	it('validates each definition once and caches validity by identity', () => {
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('r', [createAtom('age', 'from', 18)], okay),
 		])
@@ -1236,7 +1233,7 @@ describe('Qualifier — validate reads each pass through the engine', () => {
 })
 
 describe('Qualifier — published contracts', () => {
-	it('a definition crosses on is', () => {
+	it('crosses the contract on is for a valid definition', () => {
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('r', [createAtom('a', 'equals', 1)], createAtom('ok', 'equals', true)),
 		])
@@ -1258,7 +1255,7 @@ describe('Qualifier — published contracts', () => {
 		}
 	})
 
-	it('a result crosses as its projection, even over a hostile actual', () => {
+	it('crosses the contract as a projection even over a hostile actual value', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('r', [createAtom('a', 'above', 1)], createAtom('ok', 'equals', true)),
@@ -1274,7 +1271,7 @@ describe('Qualifier — published contracts', () => {
 		qualifier.destroy()
 	})
 
-	it("a slot's and a check's actual cross on a budget of their own each", () => {
+	it("projects a slot's and a check's actual on independent budgets", () => {
 		const a = Array.from({ length: PROJECTION_NODE_LIMIT + 1 }, () => ({}))
 		const cut = projectValue(a)
 		expect(cut).not.toEqual(a)
@@ -1301,7 +1298,7 @@ describe('Qualifier — published contracts', () => {
 		qualifier.destroy()
 	})
 
-	it("a refusal's actual crosses on its own budget, in the result and in a derivation", () => {
+	it("projects a refusal's actual on its own budget in the result and derivation", () => {
 		const actual = { huge: Array.from({ length: PROJECTION_NODE_LIMIT + 1 }, () => ({})) }
 		// Past its own budget an object is null, which no unbounded walk gives.
 		const cut = projectValue(actual)
@@ -1338,7 +1335,7 @@ describe('Qualifier — published contracts', () => {
 describe('Qualifier — what the review broke', () => {
 	const okay = createAtom('ok', 'equals', true)
 
-	it('a default cannot forge the reserved namespace', () => {
+	it('refuses a shape default that attempts to forge the reserved namespace', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('a', [createAtom(['qualification', 'gates', 'ok'], 'equals', true)], okay),
@@ -1413,7 +1410,7 @@ describe('Qualifier — what the review broke', () => {
 			[{ cause: 'malformed', path: ['gates'], rule: 'a' }],
 		],
 	])(
-		'an injected engine whose pass %s reads referral and stops the run',
+		'returns referral and stops the run when an injected engine pass %s',
 		(_name, answer, refusals) => {
 			const qualifier = createQualifier({ engine: createCannedEngine(answer), validate: false })
 			const pass = createRulePass()
@@ -1431,7 +1428,7 @@ describe('Qualifier — what the review broke', () => {
 	)
 
 	it.each([Number.NaN, Number.POSITIVE_INFINITY])(
-		'an injected engine whose pass succeeded at %s reads referral and projects nothing',
+		'returns referral and projects nothing when an injected engine succeeds at %s',
 		(value) => {
 			const engine = createCannedEngine(buildQuantitativeAnswer({ value }))
 			const qualifier = createQualifier({ engine, validate: false })
@@ -1463,28 +1460,25 @@ describe('Qualifier — what the review broke', () => {
 			{ success: false, faults: [{ reason: 'missing', path: 'x', expected: 'number' }] },
 			[],
 		],
-	])(
-		'a derivation says its own verdict of an answer given %s, and so does its event',
-		(_name, overrides, refusals) => {
-			const derived = createRecorder<[Derivation]>()
-			const qualifier = createQualifier({
-				engine: createCannedEngine(buildQuantitativeAnswer(overrides)),
-				validate: false,
-				on: { derive: derived.handler },
-			})
-			const pass = createQuantitativeDefinition('cap', 'Cap', [])
-			const result = qualifier.qualify({}, createQualificationDefinition('d', 'd', [pass]))
-			const [derivation] = result.derivations
-			expect(derivation?.success).toBe(false)
-			expect(derivation?.refusals).toEqual(refusals)
-			expect(derivation?.faults).toEqual(overrides.faults ?? [])
-			expect(derived.calls).toEqual([[derivation]])
-			// The result's are the same refusals, under the pass.
-			expect(result.refusals).toEqual(nestRefusals(refusals, 'cap'))
-			expect(qualificationResultContract.audit(projectQualificationResult(result))).toEqual([])
-			qualifier.destroy()
-		},
-	)
+	])('sets the derivation verdict and event from an answer %s', (_name, overrides, refusals) => {
+		const derived = createRecorder<[Derivation]>()
+		const qualifier = createQualifier({
+			engine: createCannedEngine(buildQuantitativeAnswer(overrides)),
+			validate: false,
+			on: { derive: derived.handler },
+		})
+		const pass = createQuantitativeDefinition('cap', 'Cap', [])
+		const result = qualifier.qualify({}, createQualificationDefinition('d', 'd', [pass]))
+		const [derivation] = result.derivations
+		expect(derivation?.success).toBe(false)
+		expect(derivation?.refusals).toEqual(refusals)
+		expect(derivation?.faults).toEqual(overrides.faults ?? [])
+		expect(derived.calls).toEqual([[derivation]])
+		// The result's are the same refusals, under the pass.
+		expect(result.refusals).toEqual(nestRefusals(refusals, 'cap'))
+		expect(qualificationResultContract.audit(projectQualificationResult(result))).toEqual([])
+		qualifier.destroy()
+	})
 
 	it.each(
 		[true, false].flatMap((success) =>
@@ -1499,7 +1493,7 @@ describe('Qualifier — what the review broke', () => {
 				),
 			),
 		),
-	)('a result and its derivation agree with what they name, answered %j', (overrides) => {
+	)('aligns the result and derivation success verdict when answered %j', (overrides) => {
 		const pass = createQuantitativeDefinition('cap', 'Cap', [])
 		const { result } = runQualification({}, createQualificationDefinition('d', 'd', [pass]), {
 			engine: createCannedEngine(buildQuantitativeAnswer(overrides)),
@@ -1536,7 +1530,7 @@ describe('Qualifier — what the review broke', () => {
 		],
 		['its reasoning, then another', buildQuantitativeAnswer(), 'reasoning', 'logical'],
 		['a trace, then no list', buildQuantitativeAnswer({ trace: ['a'] }), 'trace', undefined],
-	])('an answer that reads %s is read once', (_name, answer, member, later) => {
+	])('reads an answer property once when it shifts from %s', (_name, answer, member, later) => {
 		const pass = createQuantitativeDefinition('cap', 'Cap', [])
 		const definition = createQualificationDefinition('d', 'd', [pass])
 		const { result } = runQualification({}, definition, {
@@ -1550,7 +1544,7 @@ describe('Qualifier — what the review broke', () => {
 		['state', 'state', 'met'],
 		['id', 'id', 'other'],
 		['checks', 'checks', [{}]],
-	])("a rule's %s is read once", (_name, member, later) => {
+	])('reads a rule %s once across evaluation', (_name, member, later) => {
 		const rule = { id: 'a', state: 'unmet', premises: ['unmet'], checks: [] } as const
 		const definition = createQualificationDefinition('d', 'd', [createRulePass()], {
 			rulings: [createRuling('a', 'gates', 'a', 'restriction')],
@@ -1602,7 +1596,7 @@ describe('Qualifier — what the review broke', () => {
 		}
 	})
 
-	it('an answer that throws on being read is malformed, whichever read throws', () => {
+	it('marks an answer as malformed whenever reading any member throws', () => {
 		const members = ['reasoning', 'success', 'trace', 'refusals', 'faults', 'value'] as const
 		for (const member of members) {
 			const answer = Object.defineProperty({ ...buildQuantitativeAnswer() }, member, {
@@ -1618,7 +1612,7 @@ describe('Qualifier — what the review broke', () => {
 		}
 	})
 
-	it('an answer of class instances keeps what its accessors give', () => {
+	it('preserves accessor values from an answer of class instances', () => {
 		const refusal = new (class {
 			get cause() {
 				return 'required' as const
@@ -1636,7 +1630,7 @@ describe('Qualifier — what the review broke', () => {
 		expect(result.derivations[0]?.refusals).toEqual([{ cause: 'required', factor: 'f' }])
 	})
 
-	it('an answer the engine changes afterwards leaves the result alone', () => {
+	it('isolates the result when the engine mutates its answer afterward', () => {
 		const refusals: ReasonRefusal[] = [{ cause: 'depth', depth: 1 }]
 		const trace = ['a']
 		const answer = buildQuantitativeAnswer({ success: false, refusals, trace })
@@ -1715,7 +1709,7 @@ describe('Qualifier — what the review broke', () => {
 			['b', 'a'],
 		],
 	])(
-		'an answer listing one rule %s is malformed, and neither entry answers',
+		'marks an answer listing one rule %s as malformed and leaves both entries unanswered',
 		(_name, entries, repeated) => {
 			const rules = entries.map(([id, state]) => {
 				const check = { check: createCheck('x', 'equals', 1), state, actual: 1 }
@@ -1752,7 +1746,7 @@ describe('Qualifier — what the review broke', () => {
 		},
 	)
 
-	it('a real engine that skips validation answers a repeated authored id as malformed', () => {
+	it('marks a repeated authored rule id as malformed when validation is skipped', () => {
 		const [rule] = createRulePass().rules
 		const pass = { ...createRulePass(), rules: [requireValue(rule), requireValue(rule)] }
 		const { result } = runQualification({ x: 1 }, createQualificationDefinition('d', 'd', [pass]))
@@ -1760,7 +1754,7 @@ describe('Qualifier — what the review broke', () => {
 		expect(result.refusals).toContainEqual({ cause: 'malformed', path: ['gates'], rule: 'a' })
 	})
 
-	it('a failed answer keeps the rules it left unread or omitted without another refusal', () => {
+	it('keeps unread or omitted rules without adding another refusal on a failed answer', () => {
 		const refusal = { cause: 'supplied', key: 'x' } as const
 		const engine = createCannedEngine(
 			buildLogicalAnswer({ success: false, rules: [], refusals: [refusal] }),
@@ -1774,7 +1768,7 @@ describe('Qualifier — what the review broke', () => {
 		qualifier.destroy()
 	})
 
-	it('a chain of unread passes reaches the input that started it', () => {
+	it('traces a chain of unread passes back to the missing input that started it', () => {
 		const qualifier = createQualifier()
 		const first = createLogicalDefinition('a', 'A', [
 			createRule('r', [createAtom('age', 'above', 1)], okay),
@@ -1794,7 +1788,7 @@ describe('Qualifier — what the review broke', () => {
 		qualifier.destroy()
 	})
 
-	it('a pass id holding a dot is one id', () => {
+	it('treats a pass id holding a dot as one id', () => {
 		const qualifier = createQualifier()
 		const first = createLogicalDefinition('a.b', 'A', [
 			createRule('r', [createAtom('age', 'above', 1)], okay),
@@ -1808,7 +1802,7 @@ describe('Qualifier — what the review broke', () => {
 	})
 
 	it.each(['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__'])(
-		'a scope named %s reads as any other',
+		'resolves a scope named %s like any other',
 		(scope) => {
 			const qualifier = createQualifier()
 			const pass = createLogicalDefinition('gates', 'Gates', [
@@ -1826,7 +1820,7 @@ describe('Qualifier — what the review broke', () => {
 		},
 	)
 
-	it("a rule may not conclude the projection's own conclusion", () => {
+	it("forbids a rule from concluding the projection's own conclusion key", () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('r', [createAtom('x', 'equals', 1)], createAtom('conclusion', 'equals', true)),
@@ -1837,7 +1831,7 @@ describe('Qualifier — what the review broke', () => {
 		qualifier.destroy()
 	})
 
-	it('a conclusion key named __proto__ projects as its own data', () => {
+	it('projects a conclusion key named __proto__ as its own data', () => {
 		const qualifier = createQualifier()
 		const first = createLogicalDefinition('g', 'G', [
 			createRule('r', [createAtom('x', 'equals', 1)], createAtom('__proto__', 'equals', true)),
@@ -1854,7 +1848,7 @@ describe('Qualifier — what the review broke', () => {
 		qualifier.destroy()
 	})
 
-	it('a refused pass reports its findings unread, not unmet', () => {
+	it('reports findings of a refused pass as unread rather than unmet', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('a', [createAtom('x', 'equals', 1)], createAtom('x2', 'equals', true)),
@@ -1869,7 +1863,7 @@ describe('Qualifier — what the review broke', () => {
 		qualifier.destroy()
 	})
 
-	it('a disabled rule reads unmet, because that is authored', () => {
+	it('reports a disabled rule as unmet rather than unread', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('a', [createAtom('x', 'equals', 1)], okay, { enabled: false }),
@@ -1895,18 +1889,21 @@ describe('Qualifier — what the review broke', () => {
 		['a null ruling', { id: 'd', name: 'd', passes: [], rulings: [null] }],
 		['a null shape', { id: 'd', name: 'd', passes: [], shape: null }],
 		['metadata that is no JSON', { id: 'd', name: 'd', passes: [], metadata: { a: Number.NaN } }],
-	])('validate and qualify refuse %s with a coded error, never a TypeError', (_name, junk) => {
-		const qualifier = createQualifier()
-		const validation = invokeUnchecked<{ valid: boolean }>(qualifier, qualifier.validate, [junk])
-		expect(validation.valid).toBe(false)
-		const error = captureError(() =>
-			invokeUnchecked<unknown>(qualifier, qualifier.qualify, [{ x: 1 }, junk]),
-		)
-		expect(isQualifierError(error)).toBe(true)
-		qualifier.destroy()
-	})
+	])(
+		'refuses %s in validate and qualify with a coded error rather than a TypeError',
+		(_name, junk) => {
+			const qualifier = createQualifier()
+			const validation = invokeUnchecked<{ valid: boolean }>(qualifier, qualifier.validate, [junk])
+			expect(validation.valid).toBe(false)
+			const error = captureError(() =>
+				invokeUnchecked<unknown>(qualifier, qualifier.qualify, [{ x: 1 }, junk]),
+			)
+			expect(isQualifierError(error)).toBe(true)
+			qualifier.destroy()
+		},
+	)
 
-	it('validate reads each pass against the shape, and leaves projections and conclusions alone', () => {
+	it('validates each pass against the shape while ignoring projections and conclusions', () => {
 		const qualifier = createQualifier()
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('a', [createAtom('agee', 'above', 1)], okay),
@@ -1926,7 +1923,7 @@ describe('Qualifier — what the review broke', () => {
 		qualifier.destroy()
 	})
 
-	it('a result is frozen all the way through its channels', () => {
+	it('freezes the result all the way through its channels', () => {
 		const qualifier = createQualifier()
 		const shape = objectShape({ age: numberShape() })
 		const result = qualifier.qualify(

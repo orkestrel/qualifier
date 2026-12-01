@@ -67,7 +67,7 @@ await new GuideCommand({
 	const manifest = parseJSON(requireValue(files['package.json'], 'Missing inventory: package.json'))
 	if (!isRecord(manifest)) throw new Error('Invalid package manifest: package.json')
 
-	it('manifest lists at least one guide', () => {
+	it('lists at least one guide in the manifest', () => {
 		expect(report.input).toEqual([])
 		expect(rows.length).toBeGreaterThan(0)
 		expect(own.entry.spec).toBe(GUIDE_SPEC)
@@ -91,8 +91,9 @@ await new GuideCommand({
 		expect(report.pitch).toEqual([])
 	})
 
-	for (const { entry, guide, source } of rows) {
-		describe(`${entry.concept}`, () => {
+	describe.each(rows.map((row) => [row.entry.concept, row] as const))(
+		'%s',
+		(_concept, { entry, guide, source }) => {
 			it('uses only listed fence languages', () => {
 				expect(report.fences.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
@@ -122,32 +123,35 @@ await new GuideCommand({
 				expect(source.hidden().map(computeSymbolKey)).toEqual([])
 			})
 
-			for (const group of guide.methods()) {
+			describe.each(
+				guide
+					.methods()
+					.map(
+						(group) => [group.interface, group.interface.replace(/Interface$/, ''), group] as const,
+					),
+			)('%s', (_interfaceName, entity, group) => {
 				const members = source.methods(group.interface).map((method) => method.name)
 				const documented = group.methods.map((method) => method.name)
-				const entity = group.interface.replace(/Interface$/, '')
-				describe(`${group.interface}`, () => {
-					it('documents at least one method', () => {
-						expect(group.methods.length).toBeGreaterThan(0)
-					})
-					it('documents every interface method', () => {
-						expect(findMissing(members, documented)).toEqual([])
-					})
-					it('documents no phantom method', () => {
-						expect(findMissing(documented, members)).toEqual([])
-					})
-					it(`${entity} exposes no undocumented method`, () => {
-						const extra =
-							entity === group.interface
-								? []
-								: findMissing(
-										source.methods(entity).map((method) => method.name),
-										documented,
-									)
-						expect(extra).toEqual([])
-					})
+				it('documents at least one method', () => {
+					expect(group.methods.length).toBeGreaterThan(0)
 				})
-			}
+				it('documents every interface method', () => {
+					expect(findMissing(members, documented)).toEqual([])
+				})
+				it('documents no phantom method', () => {
+					expect(findMissing(documented, members)).toEqual([])
+				})
+				it('exposes no undocumented method on the implementing class', () => {
+					const extra =
+						entity === group.interface
+							? []
+							: findMissing(
+									source.methods(entity).map((method) => method.name),
+									documented,
+								)
+					expect(extra).toEqual([])
+				})
+			})
 
 			// The equality gate: a `Summary` cell against its export's description paragraph, a
 			// titled fence against the `@example` of that title. `findDrift` owns the comparison
@@ -172,15 +176,20 @@ await new GuideCommand({
 			})
 
 			it('imports only real exports in every ```ts fence', () => {
-				const fences = guide.fences().filter((fence) => fence.language === EXAMPLE_LANGUAGE)
-				for (const fence of fences) {
-					for (const { specifier, names } of extractFenceImports(fence.code)) {
+				const missing = guide
+					.fences()
+					.filter((fence) => fence.language === EXAMPLE_LANGUAGE)
+					.flatMap((fence) => extractFenceImports(fence.code))
+					.flatMap(({ specifier, names }) => {
 						const imported = sources.source(specifier)
-						if (imported === undefined) continue
-						const surface = imported.surface().map((symbol) => symbol.name)
-						expect(findMissing(names, surface)).toEqual([])
-					}
-				}
+						return imported === undefined
+							? []
+							: findMissing(
+									names,
+									imported.surface().map((symbol) => symbol.name),
+								)
+					})
+				expect(missing).toEqual([])
 			})
 
 			it('resolves every relative link', () => {
@@ -198,8 +207,8 @@ await new GuideCommand({
 					.filter((path) => !source.exists(path))
 				expect(missing).toEqual([])
 			})
-		})
-	}
+		},
+	)
 
 	// Parity proves each documented name resolves. These cases run the guide's flagship fences
 	// and assert the values their comments claim, so a fence that documents an outcome the code

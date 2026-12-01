@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { isQualificationDefinition } from '@src/core'
-import { createQuantitativeReasoner, createStaticFactor, isReasonResult } from '@orkestrel/reason'
+import { createQualifier, isQualificationDefinition } from '@src/core'
+import {
+	createAtom,
+	createFieldFactor,
+	createLogicalDefinition,
+	createLogicalReasoner,
+	createQuantitativeReasoner,
+	createRule,
+	createStaticFactor,
+	isReasonResult,
+} from '@orkestrel/reason'
 import { createRecorder, requireValue } from '@orkestrel/test'
 import * as setup from './setup.js'
 
@@ -274,5 +283,94 @@ describe('failing engine', () => {
 		engine.register(createQuantitativeReasoner())
 		expect(engine.reasoners()).toEqual([])
 		expect(engine.reasoner('quantitative')).toBeUndefined()
+	})
+})
+
+describe('contract, engine, and matrix setup helpers', () => {
+	it('builds canonical contract cases for definitions, results, and members', () => {
+		const cases = setup.buildQualifierContractCases()
+		expect(cases.definitions.length).toBeGreaterThan(0)
+		expect(cases.results.length).toBeGreaterThan(0)
+		expect(cases.members.length).toBeGreaterThan(0)
+		expect(cases.definitions.every((row) => row.wire.is(row.positive))).toBe(true)
+	})
+
+	it('counts validations on a counting reason engine and answers canned values', () => {
+		const engine = setup.createCountingReason({ reasoners: [createLogicalReasoner()] })
+		const pass = setup.createRulePass()
+		engine.validate(pass)
+		expect(engine.validations.count).toBe(1)
+		engine.destroy()
+
+		const canned = setup.createCannedEngine(setup.buildLogicalAnswer())
+		expect(canned.reason({}, pass)).toEqual(setup.buildLogicalAnswer())
+		canned.destroy()
+	})
+
+	it('builds default findings and checks forbidden keys and field paths', () => {
+		const finding = setup.buildFinding({
+			id: 'f',
+			pass: 'gates',
+			rule: 'r',
+			effect: 'restriction',
+			state: 'met',
+		})
+		expect(finding.checks).toEqual([])
+
+		const seen: string[] = []
+		setup.expectNoForbiddenKeys({ ok: true, nested: { total: 5 } }, (actual, path) => {
+			seen.push(`${String(actual)}:${path}`)
+		})
+		expect(seen).toContain('true:result.nested.total')
+
+		expect(setup.matchesFieldPath(['a', 'b'], ['a', 'b'])).toBe(true)
+		expect(setup.matchesFieldPath('a.b', ['a', 'b'])).toBe(true)
+		expect(setup.matchesFieldPath(undefined, ['a'])).toBe(false)
+	})
+
+	it('collects pass fields, placeholders, builders, and foreign refusals', () => {
+		expect(setup.isBuilder(() => 1)).toBe(true)
+		expect(setup.isBuilder((x: number) => x)).toBe(false)
+
+		const logical = createLogicalDefinition('g', 'G', [
+			createRule('r', [createAtom(['age'], 'above', 0)], createAtom('ok', 'equals', true)),
+		])
+		const quantitative = setup.createFactorPass(createFieldFactor('f', ['income']))
+		expect(setup.collectPassFields(logical)).toEqual([['age'], 'ok'])
+		expect(setup.collectPassFields(quantitative)).toEqual([['income']])
+		expect(setup.collectPlaceholders(setup.buildMessageDefinition())).toContain('age')
+
+		const refused = setup.runForeignRefusal('unsolved')
+		expect(refused.result.refusals).toEqual([
+			{ cause: 'unsolved', rule: 'a', field: 'x', operator: 'equals', actual: 1, path: ['gates'] },
+		])
+	})
+
+	it('builds eligibility and lifecycle matrix cases and scenarios', () => {
+		const qualifier = createQualifier()
+		const sample = qualifier.qualify({ licensed: true }, setup.buildGatesDefinition())
+		qualifier.destroy()
+
+		expect(setup.observeEligibilityCase(sample)).toEqual({
+			eligibility: 'eligible',
+			scoped: 'absent',
+			continues: 'no',
+		})
+		expect(setup.buildEligibilityMatrixCases().length).toBeGreaterThan(10)
+
+		const context = setup.createLifecycleContext()
+		expect(context.destroyed.count).toBe(0)
+		context.qualifier.destroy()
+
+		expect(setup.observeLifecycleOutcome('active', 'qualify')).toEqual({
+			to: 'active',
+			outcome: 'result',
+		})
+		expect(setup.observeLifecycleOutcome('destroyed', 'validate')).toEqual({
+			to: 'destroyed',
+			outcome: 'refused',
+		})
+		expect(setup.buildLifecycleMatrixCases()).toHaveLength(6)
+		expect(setup.buildLifecycleScenarios()).toHaveLength(6)
 	})
 })

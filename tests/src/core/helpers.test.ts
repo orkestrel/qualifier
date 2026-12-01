@@ -354,11 +354,11 @@ describe('helpers', () => {
 			)
 		})
 
-		it('does not report a reserved key for a plain subject', () => {
+		it('returns false for a plain subject without a reserved key', () => {
 			expect(hasReservedKey({ id: 'a' })).toBe(false)
 		})
 
-		it('does not throw for a valid subject', () => {
+		it('accepts a valid subject without throwing', () => {
 			expect(() => assertSubject({ id: 'a' })).not.toThrow()
 		})
 	})
@@ -647,7 +647,7 @@ describe('helpers', () => {
 			expect(describeUnreadDerivations(definition)).toEqual([])
 		})
 
-		it('does not warn for a quantitative pass read by a later quantitative pass factor field', () => {
+		it('omits warnings for a quantitative pass read by a later quantitative pass factor field', () => {
 			const cap = createQuantitativeDefinition('cap', 'Cap', [
 				createFactorGroup('limit', 'sum', [createStaticFactor('base', 100)]),
 			])
