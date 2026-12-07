@@ -9,10 +9,12 @@ import type {
 	Ruling,
 } from './types.js'
 import {
-	isAuditFault,
 	arrayOf,
+	isAuditFault,
 	isBoolean,
 	isJSONValue,
+	isNonEmptyArray,
+	isNonEmptyString,
 	isNumber,
 	isRecord,
 	isString,
@@ -244,7 +246,8 @@ export const isDefinitionMetadata = whereOf(isRecord, (record) =>
  *
  * @remarks
  * Every authored definition member, the nested pass and ruling shapes, and the complete key
- * set are checked. Nothing is left unchecked, because this package owns the authored input
+ * set are checked. `id` and `name` must be non-empty strings, and `passes` must hold at
+ * least one pass. Nothing is left unchecked, because this package owns the authored input
  * record.
  *
  * @param value - The value to test
@@ -253,10 +256,10 @@ export const isDefinitionMetadata = whereOf(isRecord, (record) =>
 export function isQualificationDefinition(value: unknown): value is QualificationDefinition {
 	return recordOf(
 		{
-			id: isString,
-			name: isString,
+			id: isNonEmptyString,
+			name: isNonEmptyString,
 			description: isString,
-			passes: arrayOf(isQualificationPass),
+			passes: whereOf(arrayOf(isQualificationPass), isNonEmptyArray),
 			rulings: arrayOf(isRuling),
 			metadata: isDefinitionMetadata,
 			shape: isContractShape,

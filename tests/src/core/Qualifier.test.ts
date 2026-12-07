@@ -76,9 +76,12 @@ describe('Qualifier', () => {
 		['a string', 'definition'],
 		['an array', []],
 		['an empty record', {}],
-		['a numeric id', { id: 1, name: 'Definition', passes: [] }],
-		['a numeric name', { id: 'd', name: 1, passes: [] }],
+		['a numeric id', { id: 1, name: 'Definition', passes: [createRulePass()] }],
+		['an empty id', { id: '', name: 'Definition', passes: [createRulePass()] }],
+		['a numeric name', { id: 'd', name: 1, passes: [createRulePass()] }],
+		['an empty name', { id: 'd', name: '', passes: [createRulePass()] }],
 		['null passes', { id: 'd', name: 'Definition', passes: null }],
+		['empty passes', { id: 'd', name: 'Definition', passes: [] }],
 		['record passes', { id: 'd', name: 'Definition', passes: {} }],
 		['a null pass', { id: 'd', name: 'Definition', passes: [null] }],
 		[
@@ -97,12 +100,12 @@ describe('Qualifier', () => {
 				passes: [{ id: 'p', name: 'Pass', reasoning: 'quantitative', groups: null }],
 			},
 		],
-		['null rulings', { id: 'd', name: 'Definition', passes: [], rulings: null }],
-		['a null ruling', { id: 'd', name: 'Definition', passes: [], rulings: [null] }],
-		['a null shape', { id: 'd', name: 'Definition', passes: [], shape: null }],
+		['null rulings', { id: 'd', name: 'Definition', passes: [createRulePass()], rulings: null }],
+		['a null ruling', { id: 'd', name: 'Definition', passes: [createRulePass()], rulings: [null] }],
+		['a null shape', { id: 'd', name: 'Definition', passes: [createRulePass()], shape: null }],
 		[
 			'non-JSON metadata',
-			{ id: 'd', name: 'Definition', passes: [], metadata: { value: Number.NaN } },
+			{ id: 'd', name: 'Definition', passes: [createRulePass()], metadata: { value: Number.NaN } },
 		],
 	])('refuses %s as DEFINITION rather than TypeError with validation off', (_label, definition) => {
 		const qualifier = createQualifier({ validate: false })
@@ -355,9 +358,7 @@ describe('Qualifier', () => {
 			const qualifier = createQualifier()
 			qualifier.destroy()
 
-			expect(() =>
-				qualifier.qualify({ id: 'a' }, createQualificationDefinition('empty', 'Empty', [])),
-			).toThrow(
+			expect(() => qualifier.qualify({ id: 'a' }, buildGatesDefinition())).toThrow(
 				expect.objectContaining({
 					code: 'DESTROYED',
 					context: undefined,
@@ -416,20 +417,25 @@ describe('Qualifier', () => {
 	})
 
 	describe('empty definition', () => {
-		it('qualifies as eligible with no findings or derivations', () => {
-			const qualifier = createQualifier()
+		it('refuses an empty passes array with DEFINITION both with and without validation', () => {
 			const definition = createQualificationDefinition('empty', 'Empty', [])
-			const result = qualifier.qualify({ id: 'risk-1' }, definition)
+			const qualifier = createQualifier()
+			const unchecked = createQualifier({ validate: false })
 
-			expect(result).toEqual(
-				expect.objectContaining({
-					eligibility: 'eligible',
-					success: true,
-					findings: [],
-					derivations: [],
-				}),
-			)
+			expect(isQualificationDefinition(definition)).toBe(false)
+			expect(createQualificationDefinitionContract().is(definition)).toBe(false)
+			expect(captureError(() => qualifier.qualify({ id: 'risk-1' }, definition))).toMatchObject({
+				code: 'DEFINITION',
+				context: { definition: 'empty' },
+				name: 'QualifierError',
+			})
+			expect(captureError(() => unchecked.qualify({ id: 'risk-1' }, definition))).toMatchObject({
+				code: 'DEFINITION',
+				name: 'QualifierError',
+			})
+
 			qualifier.destroy()
+			unchecked.destroy()
 		})
 	})
 
@@ -795,21 +801,36 @@ describe('Qualifier', () => {
 	})
 
 	describe('validate — id/name/warnings channel', () => {
-		it('reports an empty id', () => {
+		it('reports an empty id and refuses it in qualify and contracts', () => {
 			const qualifier = createQualifier()
-			const definition = createQualificationDefinition('', 'Standard', [])
+			const definition = createQualificationDefinition('', 'Standard', [createRulePass()])
 
+			expect(isQualificationDefinition(definition)).toBe(false)
+			expect(createQualificationDefinitionContract().is(definition)).toBe(false)
 			expect(qualifier.validate(definition).valid).toBe(false)
 			expect(qualifier.validate(definition).errors).toContain('Definition id must not be empty')
+			expect(captureError(() => qualifier.qualify({ id: 'risk-1' }, definition))).toMatchObject({
+				code: 'DEFINITION',
+				context: { definition: '' },
+				name: 'QualifierError',
+			})
 
 			qualifier.destroy()
 		})
 
-		it('reports an empty name', () => {
+		it('reports an empty name and refuses it in qualify and contracts', () => {
 			const qualifier = createQualifier()
-			const definition = createQualificationDefinition('standard', '', [])
+			const definition = createQualificationDefinition('standard', '', [createRulePass()])
 
+			expect(isQualificationDefinition(definition)).toBe(false)
+			expect(createQualificationDefinitionContract().is(definition)).toBe(false)
+			expect(qualifier.validate(definition).valid).toBe(false)
 			expect(qualifier.validate(definition).errors).toContain('Definition name must not be empty')
+			expect(captureError(() => qualifier.qualify({ id: 'risk-1' }, definition))).toMatchObject({
+				code: 'DEFINITION',
+				context: { definition: 'standard' },
+				name: 'QualifierError',
+			})
 
 			qualifier.destroy()
 		})
@@ -825,21 +846,44 @@ describe('Qualifier', () => {
 		})
 	})
 
-	describe('validate — empty passes fail-open', () => {
-		it('is valid with a no-passes warning, and qualifies as eligible', () => {
+	describe('validate — empty passes refused', () => {
+		it('reports valid false with an error and refuses qualify', () => {
 			const qualifier = createQualifier()
 			const definition = createQualificationDefinition('empty', 'Empty', [])
 
+			expect(isQualificationDefinition(definition)).toBe(false)
+			expect(createQualificationDefinitionContract().is(definition)).toBe(false)
 			expect(qualifier.validate(definition)).toEqual({
-				valid: true,
-				errors: [],
-				warnings: ['Definition has no passes'],
+				valid: false,
+				errors: ['Definition must declare at least one pass'],
+				warnings: [],
+			})
+			expect(captureError(() => qualifier.qualify({ id: 'risk-1' }, definition))).toMatchObject({
+				code: 'DEFINITION',
+				context: { definition: 'empty' },
+				name: 'QualifierError',
 			})
 
-			const result = qualifier.qualify({ id: 'risk-1' }, definition)
-			expect(result.eligibility).toBe('eligible')
-			expect(result.findings).toEqual([])
-			expect(result.derivations).toEqual([])
+			qualifier.destroy()
+		})
+
+		it('omits the empty-passes error when passes is not an array or holds an invalid pass', () => {
+			const qualifier = createQualifier()
+			const nonArray = invokeUnchecked<{ valid: boolean; errors: readonly string[] }>(
+				qualifier,
+				qualifier.validate,
+				[{ id: 'd', name: 'D', passes: null }],
+			)
+			expect(nonArray.valid).toBe(false)
+			expect(nonArray.errors).toEqual(['Definition must have a passes array'])
+
+			const badPass = invokeUnchecked<{ valid: boolean; errors: readonly string[] }>(
+				qualifier,
+				qualifier.validate,
+				[{ id: 'd', name: 'D', passes: [null] }],
+			)
+			expect(badPass.valid).toBe(false)
+			expect(badPass.errors).toEqual(['Pass at index 0 is not a valid qualification pass'])
 
 			qualifier.destroy()
 		})
@@ -1248,7 +1292,7 @@ describe('Qualifier — published contracts', () => {
 
 	it('refuses a malformed nested shape alongside the guard', () => {
 		const contract = createQualificationDefinitionContract()
-		const definition = createQualificationDefinition('d', 'd', [])
+		const definition = createQualificationDefinition('d', 'd', [createRulePass()])
 		for (const shape of [42, null, {}, { type: 'nonsense' }]) {
 			expect(contract.is({ ...definition, shape })).toBe(false)
 			expect(isQualificationDefinition({ ...definition, shape })).toBe(false)
@@ -1883,12 +1927,18 @@ describe('Qualifier — what the review broke', () => {
 	it.each<[string, unknown]>([
 		['null', null],
 		['an empty record', {}],
+		['an empty id', { id: '', name: 'd', passes: [createRulePass()] }],
+		['an empty name', { id: 'd', name: '', passes: [createRulePass()] }],
 		['null passes', { id: 'd', name: 'd', passes: null }],
+		['empty passes', { id: 'd', name: 'd', passes: [] }],
 		['a null pass', { id: 'd', name: 'd', passes: [null] }],
-		['null rulings', { id: 'd', name: 'd', passes: [], rulings: null }],
-		['a null ruling', { id: 'd', name: 'd', passes: [], rulings: [null] }],
-		['a null shape', { id: 'd', name: 'd', passes: [], shape: null }],
-		['metadata that is no JSON', { id: 'd', name: 'd', passes: [], metadata: { a: Number.NaN } }],
+		['null rulings', { id: 'd', name: 'd', passes: [createRulePass()], rulings: null }],
+		['a null ruling', { id: 'd', name: 'd', passes: [createRulePass()], rulings: [null] }],
+		['a null shape', { id: 'd', name: 'd', passes: [createRulePass()], shape: null }],
+		[
+			'metadata that is no JSON',
+			{ id: 'd', name: 'd', passes: [createRulePass()], metadata: { a: Number.NaN } },
+		],
 	])(
 		'refuses %s in validate and qualify with a coded error rather than a TypeError',
 		(_name, junk) => {
@@ -1926,9 +1976,12 @@ describe('Qualifier — what the review broke', () => {
 	it('freezes the result all the way through its channels', () => {
 		const qualifier = createQualifier()
 		const shape = objectShape({ age: numberShape() })
+		const pass = createLogicalDefinition('gates', 'Gates', [
+			createRule('r', [createAtom('age', 'from', 18)], okay),
+		])
 		const result = qualifier.qualify(
 			{ age: '30' },
-			createQualificationDefinition('d', 'd', [], { shape }),
+			createQualificationDefinition('d', 'd', [pass], { shape }),
 		)
 		expect(Object.isFrozen(result.repairs)).toBe(true)
 		expect(Object.isFrozen(result.defaulted)).toBe(true)

@@ -553,6 +553,12 @@ describe('validators', () => {
 			expect(isQualificationDefinition({ name: 'n', passes: [gatesPass] })).toBe(false)
 		})
 
+		it('rejects empty id, empty name, and empty passes', () => {
+			expect(isQualificationDefinition({ ...valid, id: '' })).toBe(false)
+			expect(isQualificationDefinition({ ...valid, name: '' })).toBe(false)
+			expect(isQualificationDefinition({ ...valid, passes: [] })).toBe(false)
+		})
+
 		it('returns false without throwing on hostile input', () => {
 			expect(() => isQualificationDefinition(buildCyclicRecord())).not.toThrow()
 			expect(isQualificationDefinition(buildCyclicRecord())).toBe(false)

@@ -88,9 +88,12 @@ import {
 
 /** Builds the standing guard/contract table from real qualification outcomes. */
 export function buildQualifierContractCases() {
-	const definition = createQualificationDefinition('d', 'D', [])
+	const pass = createLogicalDefinition('gates', 'Gates', [
+		createRule('ok', [createAtom('x', 'above', 0)], createAtom('ok', 'equals', true)),
+	])
+	const definition = createQualificationDefinition('d', 'D', [pass])
 	const qualifier = createQualifier()
-	const positive = qualifier.qualify({}, definition)
+	const positive = qualifier.qualify({ x: 1 }, definition)
 	qualifier.destroy()
 	return {
 		definitions: [

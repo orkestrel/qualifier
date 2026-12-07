@@ -223,10 +223,10 @@ export interface QualifierInterface {
 	 *
 	 * @remarks
 	 * Structural shape is `isQualificationDefinition`'s job. This checks the meaning:
-	 * non-empty id and name, valid and uniquely identified passes and rulings, every
-	 * ruling reference resolving to a logical pass and one of its rules, and no pass id
-	 * shadowing `QUALIFICATION_KEY`. An empty definition, a logical pass carrying no
-	 * ruling, and a derivation no later pass reads are warnings rather than errors.
+	 * non-empty id and name, at least one valid and uniquely identified pass, valid and
+	 * uniquely identified rulings, every ruling reference resolving to a logical pass and one
+	 * of its rules, and no pass id shadowing `QUALIFICATION_KEY`. A logical pass carrying no
+	 * ruling and a derivation no later pass reads are warnings rather than errors.
 	 *
 	 * @param definition - The authored qualification definition
 	 * @returns A fresh validation result carrying `valid`, `errors`, and `warnings`
@@ -238,7 +238,7 @@ export interface QualifierInterface {
 	 *
 	 * const qualifier = createQualifier()
 	 * qualifier.validate(createQualificationDefinition('empty', 'Empty', []))
-	 * // { valid: true, errors: [], warnings: ['Definition has no passes'] }
+	 * // { valid: false, errors: ['Definition must declare at least one pass'], warnings: [] }
 	 * qualifier.destroy()
 	 * ```
 	 */

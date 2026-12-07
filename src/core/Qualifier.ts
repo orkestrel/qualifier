@@ -174,11 +174,11 @@ export class Qualifier implements QualifierInterface {
 	 *
 	 * @remarks
 	 * Structural shape is `isQualificationDefinition`'s job. This checks the meaning:
-	 * non-empty id and name, valid and uniquely identified passes and rulings, every
-	 * ruling reference resolving to a logical pass and one of its rules, and no pass id
-	 * shadowing `QUALIFICATION_KEY`. The engine validates each pass, whose errors carry the
-	 * pass id. A pass may carry no shape, and a `shape` on the definition must stand and
-	 * declare every message token. An empty definition, a logical pass carrying no ruling,
+	 * non-empty id and name, at least one valid and uniquely identified pass, valid and
+	 * uniquely identified rulings, every ruling reference resolving to a logical pass and one
+	 * of its rules, and no pass id shadowing `QUALIFICATION_KEY`. The engine validates each
+	 * pass, whose errors carry the pass id. A pass may carry no shape, and a `shape` on the
+	 * definition must stand and declare every message token. A logical pass carrying no ruling
 	 * and a derivation no later pass reads are warnings rather than errors.
 	 *
 	 * @param definition - The authored qualification definition
@@ -191,7 +191,7 @@ export class Qualifier implements QualifierInterface {
 	 *
 	 * const qualifier = new Qualifier()
 	 * qualifier.validate(createQualificationDefinition('empty', 'Empty', []))
-	 * // { valid: true, errors: [], warnings: ['Definition has no passes'] }
+	 * // { valid: false, errors: ['Definition must declare at least one pass'], warnings: [] }
 	 * qualifier.destroy()
 	 * ```
 	 */
@@ -251,7 +251,9 @@ export class Qualifier implements QualifierInterface {
 		errors.push(...(shape === undefined ? [] : scanShape(shape)), ...scan.errors)
 		errors.push(...describeUnknownTokens(readable))
 		warnings.push(...scan.warnings)
-		if (passes.length === 0) warnings.push('Definition has no passes')
+		if (isArray(definition.passes) && definition.passes.length === 0) {
+			errors.push('Definition must declare at least one pass')
+		}
 		for (const warning of describeEmptyLogicalPasses(readable)) warnings.push(warning)
 		for (const warning of describeUnreadDerivations(readable)) warnings.push(warning)
 		return { valid: errors.length === 0, errors, warnings }

@@ -26,8 +26,10 @@ import { createQualificationDefinitionShape } from './shapers.js'
  * @example
  * ```ts
  * import { createQualificationDefinition, createQualificationDefinitionContract } from '@orkestrel/qualifier'
+ * import { createLogicalDefinition } from '@orkestrel/reason'
  *
- * createQualificationDefinitionContract().is(createQualificationDefinition('d', 'd', [])) // true
+ * const pass = createLogicalDefinition('gates', 'Gates', [])
+ * createQualificationDefinitionContract().is(createQualificationDefinition('d', 'd', [pass])) // true
  * ```
  */
 export function createQualificationDefinitionContract(): ContractInterface<unknown> {

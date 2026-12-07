@@ -46,6 +46,18 @@ describe('standing guard contract table', () => {
 		expect(outcomes.filter((entry) => !entry.admitted)).toEqual([])
 		expect(outcomes.filter((entry) => !entry.guarded)).toEqual([])
 	})
+	it('refuses empty id, empty name, and empty passes alongside the guard', () => {
+		const row = table.definitions[0]
+		if (row === undefined) throw new Error('Missing definition row')
+		for (const invalid of [
+			{ ...row.positive, id: '' },
+			{ ...row.positive, name: '' },
+			{ ...row.positive, passes: [] },
+		]) {
+			expect(row.wire.is(invalid)).toBe(false)
+			expect(isQualificationDefinition(invalid)).toBe(false)
+		}
+	})
 	it('refuses malformed nested shapes', () => {
 		const row = table.definitions[0]
 		if (row === undefined) throw new Error('Missing definition row')

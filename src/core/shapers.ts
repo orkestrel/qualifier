@@ -50,16 +50,20 @@ export const rulingShape: ContractShape = objectShape({
  * ```ts
  * import { createContract } from '@orkestrel/contract'
  * import { createQualificationDefinition, createQualificationDefinitionShape } from '@orkestrel/qualifier'
+ * import { createLogicalDefinition } from '@orkestrel/reason'
  *
- * createContract(createQualificationDefinitionShape()).is(createQualificationDefinition('d', 'd', [])) // true
+ * const pass = createLogicalDefinition('gates', 'Gates', [])
+ * createContract(createQualificationDefinitionShape()).is(createQualificationDefinition('d', 'd', [pass])) // true
  * ```
  */
 export function createQualificationDefinitionShape(): ContractShape {
 	return objectShape({
-		id: stringShape(),
-		name: stringShape(),
+		id: stringShape({ min: 1 }),
+		name: stringShape({ min: 1 }),
 		description: optionalShape(stringShape()),
-		passes: arrayShape(unionShape(quantitativeDefinitionShape, createLogicalDefinitionShape())),
+		passes: arrayShape(unionShape(quantitativeDefinitionShape, createLogicalDefinitionShape()), {
+			min: 1,
+		}),
 		rulings: optionalShape(arrayShape(rulingShape)),
 		metadata: optionalShape(recordShape(jsonShape())),
 		shape: optionalShape(shapeShape()),
