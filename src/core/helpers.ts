@@ -6,6 +6,7 @@ import type {
 	MessageSlot,
 	QualificationContext,
 	QualificationDefinition,
+	QualificationExtension,
 	QualificationPass,
 	QualificationProjection,
 	QualificationResult,
@@ -34,6 +35,7 @@ import {
 	isFiniteNumber,
 	isRecord,
 	isString,
+	pickDefined,
 	resolveField,
 } from '@orkestrel/contract'
 import {
@@ -1169,4 +1171,76 @@ export function describeUnreadDerivations(definition: QualificationDefinition): 
 		}
 	})
 	return warnings
+}
+
+/**
+ * Extends a {@link QualificationDefinition} copy-on-write, replacing matching passes and rulings by id and appending new ones.
+ *
+ * @param definition - The base qualification definition
+ * @param changes - Partial field overrides and additional or replacement passes and rulings
+ * @returns A fresh qualification definition with the merged fields, passes, and rulings
+ *
+ * @example
+ * ```ts
+ * import { createQualificationDefinition, extendQualificationDefinition } from '@orkestrel/qualifier'
+ * import { createLogicalDefinition } from '@orkestrel/reason'
+ *
+ * const gates = createLogicalDefinition('gates', 'Gates', [])
+ * const extra = createLogicalDefinition('extra', 'Extra', [])
+ * extendQualificationDefinition(createQualificationDefinition('standard', 'Standard', [gates]), { passes: [extra] }).passes.length // 2
+ * ```
+ */
+export function extendQualificationDefinition(
+	definition: QualificationDefinition,
+	changes: QualificationExtension,
+): QualificationDefinition {
+	const passes = [...definition.passes]
+	if (changes.passes !== undefined) {
+		const passIndexById = new Map<string, number>()
+		for (let i = 0; i < passes.length; i += 1) {
+			const entry = passes[i]
+			if (entry !== undefined) passIndexById.set(entry.id, i)
+		}
+		for (const incoming of changes.passes) {
+			const existing = passIndexById.get(incoming.id)
+			if (existing !== undefined) {
+				passes[existing] = incoming
+			} else {
+				passIndexById.set(incoming.id, passes.length)
+				passes.push(incoming)
+			}
+		}
+	}
+	const rulings: Ruling[] | undefined =
+		changes.rulings === undefined && definition.rulings === undefined
+			? undefined
+			: [...(definition.rulings ?? [])]
+	if (changes.rulings !== undefined && rulings !== undefined) {
+		const rulingIndexById = new Map<string, number>()
+		for (let i = 0; i < rulings.length; i += 1) {
+			const entry = rulings[i]
+			if (entry !== undefined) rulingIndexById.set(entry.id, i)
+		}
+		for (const incoming of changes.rulings) {
+			const existing = rulingIndexById.get(incoming.id)
+			if (existing !== undefined) {
+				rulings[existing] = incoming
+			} else {
+				rulingIndexById.set(incoming.id, rulings.length)
+				rulings.push(incoming)
+			}
+		}
+	}
+	const optionals = pickDefined({
+		description: changes.description ?? definition.description,
+		rulings,
+		metadata: changes.metadata ?? definition.metadata,
+		shape: changes.shape ?? definition.shape,
+	})
+	return {
+		id: changes.id ?? definition.id,
+		name: changes.name ?? definition.name,
+		...optionals,
+		passes,
+	}
 }

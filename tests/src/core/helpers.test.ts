@@ -15,6 +15,7 @@ import {
 	describeUnknownTokens,
 	describeUnreadDerivations,
 	expandPassFaults,
+	extendQualificationDefinition,
 	findMessageTokens,
 	findRule,
 	findUnansweredRules,
@@ -22,6 +23,7 @@ import {
 	isMessageSlot,
 	mapEngineError,
 	mergeQualificationContext,
+	isQualificationDefinition,
 	projectMessageSlot,
 	QUALIFICATION_KEY,
 	qualificationToRecord,
@@ -1039,5 +1041,50 @@ describe('scanDefinitionShape', () => {
 		)
 		expect(scanned.errors).toEqual(['Field "unknown" is read, and the shape does not declare it'])
 		expect(scanned.warnings).toEqual([])
+	})
+})
+
+describe('extendQualificationDefinition', () => {
+	it('replaces matching passes and rulings in place, appends new ones, omits absent optional keys, and leaves inputs unmutated', () => {
+		const baseRuling = createRuling('r1', 'gates', 'licensed', 'restriction')
+		const updatedGates = createLogicalDefinition('gates', 'Gates Updated', [])
+		const extraPass = createLogicalDefinition('extra', 'Extra', [])
+		const origin = Object.freeze(
+			createQualificationDefinition('standard', 'Standard', Object.freeze([gatesPass]), {
+				description: 'Base qualification',
+				rulings: Object.freeze([baseRuling]),
+			}),
+		)
+
+		const extended = extendQualificationDefinition(origin, {
+			name: 'Extended Standard',
+			passes: [updatedGates, extraPass],
+			rulings: [
+				createRuling('r1', 'gates', 'licensed', 'referral', { scope: 'auto' }),
+				createRuling('r2', 'extra', 'ok', 'condition'),
+			],
+		})
+
+		expect(extended.id).toBe('standard')
+		expect(extended.name).toBe('Extended Standard')
+		expect(extended.description).toBe('Base qualification')
+		expect('metadata' in extended).toBe(false)
+		expect('shape' in extended).toBe(false)
+		expect(extended.passes.map((pass) => pass.id)).toEqual(['gates', 'extra'])
+		expect(extended.passes[0]?.name).toBe('Gates Updated')
+		expect(extended.rulings?.map((ruling) => [ruling.id, ruling.effect])).toEqual([
+			['r1', 'referral'],
+			['r2', 'condition'],
+		])
+		expect(isQualificationDefinition(extended)).toBe(true)
+		expect(origin.passes.length).toBe(1)
+		expect(origin.rulings?.length).toBe(1)
+
+		const bare = extendQualificationDefinition(
+			createQualificationDefinition('bare', 'Bare', [gatesPass]),
+			{ description: 'Added description' },
+		)
+		expect('rulings' in bare).toBe(false)
+		expect(isQualificationDefinition(bare)).toBe(true)
 	})
 })

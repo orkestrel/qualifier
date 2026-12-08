@@ -110,6 +110,17 @@ export interface QualificationDefinition {
 	readonly shape?: ContractShape
 }
 
+/** Carries optional overrides merged over a {@link QualificationDefinition}. */
+export interface QualificationExtension {
+	readonly id?: string
+	readonly name?: string
+	readonly description?: string
+	readonly passes?: readonly QualificationPass[]
+	readonly rulings?: readonly Ruling[]
+	readonly metadata?: Readonly<Record<string, JSONValue>>
+	readonly shape?: ContractShape
+}
+
 /**
  * Represents one subject's complete qualification outcome.
  *
