@@ -41,9 +41,9 @@ import {
 	extractConclusions,
 	filterUniqueFaults,
 	collectConcluders,
+	collectVariables,
 	findDuplicates,
 	findFieldShape,
-	formatField,
 	isReasonError,
 	nestRefusals,
 	projectCheck,
@@ -191,6 +191,32 @@ export function reasonResultToProjection(
 	if (definition.reasoning === 'quantitative' && result.reasoning === 'quantitative') {
 		return result.value
 	}
+	if (definition.reasoning === 'symbolic' && result.reasoning === 'symbolic') {
+		return Object.freeze(Object.assign(Object.create(null), result.solutions))
+	}
+	if (definition.reasoning === 'deductive' && result.reasoning === 'deductive') {
+		const counts = new Map<string, number>()
+		for (const fact of definition.facts) {
+			if (!counts.has(fact.predicate)) counts.set(fact.predicate, 0)
+		}
+		for (const deduction of definition.deductions) {
+			if (!counts.has(deduction.conclusion.predicate)) {
+				counts.set(deduction.conclusion.predicate, 0)
+			}
+		}
+		for (const fact of result.derived) {
+			counts.set(fact.predicate, (counts.get(fact.predicate) ?? 0) + 1)
+		}
+		const predicates: Record<string, number> = Object.create(null)
+		for (const [predicate, count] of counts) {
+			predicates[predicate] = count
+		}
+		return Object.freeze({
+			count: result.derived.length,
+			predicates: Object.freeze(predicates),
+			derived: result.derived,
+		})
+	}
 	if (definition.reasoning !== 'logical' || result.reasoning !== 'logical') return false
 	// An unfired rule's keys read false first, so a key another rule fired keeps that rule's value,
 	// and the pass's own conclusion goes last, so no rule can stand in for it.
@@ -285,17 +311,36 @@ export function scanDefinitionShape(
 				.filter((check) => !readsProjection(check.field, projections))
 			return scanShapeReads(shape, checks, [], new Set(collectConcluders(enabled).keys()))
 		}
-		const factors = pass.groups.flatMap((group) => group.factors)
-		return scanShapeReads(
-			shape,
-			factors
-				.flatMap((factor) => factor.checks ?? [])
-				.filter((check) => !readsProjection(check.field, projections)),
-			factors
-				.flatMap((factor) => (factor.source.origin === 'static' ? [] : [factor.source.field]))
-				.filter((field) => !readsProjection(field, projections)),
-			new Set(),
-		)
+		if (pass.reasoning === 'quantitative') {
+			const factors = pass.groups.flatMap((group) => group.factors)
+			return scanShapeReads(
+				shape,
+				factors
+					.flatMap((factor) => factor.checks ?? [])
+					.filter((check) => !readsProjection(check.field, projections)),
+				factors
+					.flatMap((factor) => (factor.source.origin === 'static' ? [] : [factor.source.field]))
+					.filter((field) => !readsProjection(field, projections)),
+				new Set(),
+			)
+		}
+		if (pass.reasoning === 'symbolic') {
+			return scanShapeReads(
+				shape,
+				[],
+				pass.equations
+					.flatMap((equation) => [
+						...collectVariables(equation.left),
+						...collectVariables(equation.right),
+					])
+					.filter((field) => !readsProjection(field, projections)),
+				new Set([
+					...Object.keys(pass.variables),
+					...pass.equations.map((equation) => equation.target),
+				]),
+			)
+		}
+		return { errors: [], warnings: [] }
 	})
 	return {
 		errors: [
@@ -451,7 +496,38 @@ export function collectAnswerRefusals(result: ReasonResult): readonly ReasonRefu
 		result.reasoning === 'quantitative' && !isFiniteNumber(result.value)
 			? [{ cause: 'malformed', actual: result.value }]
 			: []
-	return [...refusals, ...beside, ...valued, ...repeated]
+	const extra: ReasonRefusal[] = []
+	if (result.reasoning === 'symbolic') {
+		for (const key of Object.getOwnPropertyNames(result.solutions)) {
+			const entry: unknown = Reflect.get(result.solutions, key)
+			if (!isFiniteNumber(entry)) extra.push({ cause: 'malformed', key, actual: entry })
+		}
+		for (const key of Object.getOwnPropertyNames(result.bindings)) {
+			const entry: unknown = Reflect.get(result.bindings, key)
+			if (!isFiniteNumber(entry)) extra.push({ cause: 'malformed', key, actual: entry })
+		}
+	}
+	if (result.reasoning === 'deductive') {
+		for (const fact of result.derived) {
+			if (
+				fact.confidence !== undefined &&
+				(!isFiniteNumber(fact.confidence) || fact.confidence < 0 || fact.confidence > 1)
+			) {
+				extra.push({ cause: 'malformed', actual: fact.confidence })
+			}
+		}
+		for (const step of result.proof ?? []) {
+			for (const fact of [step.fact, ...step.premises]) {
+				if (
+					fact.confidence !== undefined &&
+					(!isFiniteNumber(fact.confidence) || fact.confidence < 0 || fact.confidence > 1)
+				) {
+					extra.push({ cause: 'malformed', actual: fact.confidence })
+				}
+			}
+		}
+	}
+	return [...refusals, ...beside, ...valued, ...extra, ...repeated]
 }
 
 /**
@@ -492,6 +568,31 @@ export function collectPassRefusals(
 ): readonly ReasonRefusal[] {
 	if (result.reasoning !== pass.reasoning) {
 		return nestRefusals([...result.refusals, { cause: 'malformed' }], pass.id)
+	}
+	if (pass.reasoning === 'symbolic' && result.reasoning === 'symbolic' && result.success) {
+		const named = result.refusals.length > 0 || result.faults.length > 0
+		const passTargets = new Set(pass.equations.map((equation) => equation.target))
+		const targets = pass.equations
+			.filter(
+				(equation) =>
+					!Object.hasOwn(result.solutions, equation.target) ||
+					!isFiniteNumber(Reflect.get(result.solutions, equation.target)),
+			)
+			.map((equation): ReasonRefusal => ({
+				cause: 'malformed',
+				equation: equation.id,
+				key: equation.target,
+			}))
+		const extra: ReasonRefusal[] = []
+		for (const [bucketIndex, values] of [result.solutions, result.bindings].entries()) {
+			for (const key of Object.getOwnPropertyNames(values)) {
+				if (bucketIndex === 0 && passTargets.has(key)) continue
+				const entry: unknown = Reflect.get(values, key)
+				if (!isFiniteNumber(entry)) extra.push({ cause: 'malformed', key, actual: entry })
+			}
+		}
+		const beside: readonly ReasonRefusal[] = named ? [{ cause: 'malformed' }] : []
+		return nestRefusals([...result.refusals, ...beside, ...targets, ...extra], pass.id)
 	}
 	const refusals = collectAnswerRefusals(result)
 	// A rule the answer repeats is refused already.
@@ -1015,34 +1116,56 @@ export function describeEmptyLogicalPasses(definition: QualificationDefinition):
 export function describeUnreadDerivations(definition: QualificationDefinition): readonly string[] {
 	const warnings: string[] = []
 	definition.passes.forEach((pass, index) => {
-		if (pass.reasoning !== 'quantitative') return
-		const key = formatField(['qualification', pass.id])
-		const reads = new Set<string>()
-		for (const later of definition.passes.slice(index + 1)) {
+		if (pass.reasoning === 'logical') return
+		const prefix = `${QUALIFICATION_KEY}.${pass.id}.`
+		const qualified = `${QUALIFICATION_KEY}.${pass.id}`
+		const laterPasses = definition.passes.slice(index + 1)
+		const laterLogicalIds = new Set(
+			laterPasses.filter((later) => later.reasoning === 'logical').map((later) => later.id),
+		)
+		const fields: FieldPath[] = []
+		for (const later of laterPasses) {
 			if (later.reasoning === 'logical') {
 				for (const rule of later.rules) {
 					for (const premise of rule.premises) {
-						for (const atom of extractAtoms(premise)) reads.add(formatField(atom.check.field))
+						for (const atom of extractAtoms(premise)) fields.push(atom.check.field)
 					}
 				}
 			}
 			if (later.reasoning === 'quantitative') {
 				for (const group of later.groups) {
 					for (const factor of group.factors) {
-						if (
-							factor.source.origin === 'field' ||
-							factor.source.origin === 'lookup' ||
-							factor.source.origin === 'range'
-						) {
-							reads.add(formatField(factor.source.field))
-						}
-						for (const check of factor.checks ?? []) reads.add(formatField(check.field))
+						if (factor.source.origin !== 'static') fields.push(factor.source.field)
+						for (const check of factor.checks ?? []) fields.push(check.field)
 					}
 				}
 			}
 		}
-		if (!reads.has(key)) {
-			warnings.push(`Quantitative pass '${pass.id}' is never read by a later pass`)
+		const fieldRead = fields.some(
+			(field) =>
+				field === QUALIFICATION_KEY ||
+				(isArray(field) &&
+					field[0] === QUALIFICATION_KEY &&
+					(field.length === 1 || field[1] === pass.id)),
+		)
+		const tokenRead =
+			!fieldRead &&
+			(definition.rulings ?? []).some(
+				(ruling) =>
+					laterLogicalIds.has(ruling.pass) &&
+					findMessageTokens(ruling.message ?? '').some(
+						(token) =>
+							token === QUALIFICATION_KEY || token === qualified || token.startsWith(prefix),
+					),
+			)
+		if (!fieldRead && !tokenRead) {
+			const kind =
+				pass.reasoning === 'quantitative'
+					? 'Quantitative'
+					: pass.reasoning === 'symbolic'
+						? 'Symbolic'
+						: 'Deductive'
+			warnings.push(`${kind} pass '${pass.id}' is never read by a later pass`)
 		}
 	})
 	return warnings

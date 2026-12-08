@@ -1,10 +1,11 @@
+import type { Guard, JSONValue } from '@orkestrel/contract'
 import type {
 	Derivation,
 	Eligibility,
 	Finding,
 	MessageSlot,
 	QualificationDefinition,
-	QualificationPass,
+	QualificationEffect,
 	QualificationResult,
 	Ruling,
 } from './types.js'
@@ -29,9 +30,8 @@ import {
 	isCheckResult,
 	isCheckState,
 	isContractShape,
+	isDefinition,
 	isFieldPath,
-	isLogicalDefinition,
-	isQuantitativeDefinition,
 	isReasonRefusal,
 } from '@orkestrel/reason'
 
@@ -45,7 +45,7 @@ import {
  * @param value - The value to test
  * @returns True if `value` is one of the eligibility literals; false otherwise
  */
-export const isEligibility = literalOf(...ELIGIBILITIES)
+export const isEligibility: Guard<Eligibility> = literalOf(...ELIGIBILITIES)
 
 /**
  * Determines whether a value is a {@link QualificationEffect} literal.
@@ -57,7 +57,7 @@ export const isEligibility = literalOf(...ELIGIBILITIES)
  * @param value - The value to test
  * @returns True if `value` is one of the effect literals; false otherwise
  */
-export const isQualificationEffect = literalOf(...QUALIFICATION_EFFECTS)
+export const isQualificationEffect: Guard<QualificationEffect> = literalOf(...QUALIFICATION_EFFECTS)
 
 /**
  * Determines whether a value is an open string-keyed record of {@link Eligibility} values.
@@ -71,13 +71,11 @@ export const isQualificationEffect = literalOf(...QUALIFICATION_EFFECTS)
  * @returns True if `value` is a non-array object whose own string-named values are
  * eligibilities; false otherwise
  */
-export function isEligibilityRecord(
-	value: unknown,
-): value is Readonly<Record<string, Eligibility>> {
-	return whereOf(objectOf({}), (record): record is Readonly<Record<string, Eligibility>> =>
+export const isEligibilityRecord: Guard<Readonly<Record<string, Eligibility>>> = whereOf(
+	objectOf({}),
+	(record): record is Readonly<Record<string, Eligibility>> =>
 		Object.getOwnPropertyNames(record).every((key) => isEligibility(Reflect.get(record, key))),
-	)(value)
-}
+)
 
 /**
  * Determines whether a value is an open result-side {@link MessageSlot}.
@@ -98,11 +96,10 @@ export function isEligibilityRecord(
  * isMessageSlot({ field: ['age'] })                    // false
  * ```
  */
-export function isMessageSlot(value: unknown): value is MessageSlot {
-	return whereOf(objectOf({ field: isFieldPath }), (slot): slot is MessageSlot =>
-		Reflect.has(slot, 'actual'),
-	)(value)
-}
+export const isMessageSlot: Guard<MessageSlot> = whereOf(
+	objectOf({ field: isFieldPath }),
+	(slot): slot is MessageSlot => Reflect.has(slot, 'actual'),
+)
 
 /**
  * Determines whether a value is an open result-side {@link Finding}.
@@ -116,21 +113,19 @@ export function isMessageSlot(value: unknown): value is MessageSlot {
  * @param value - The value to test
  * @returns True if every published finding member is valid; false otherwise
  */
-export function isFinding(value: unknown): value is Finding {
-	return objectOf(
-		{
-			id: isString,
-			pass: isString,
-			rule: isString,
-			effect: isQualificationEffect,
-			scope: isString,
-			state: isCheckState,
-			message: arrayOf(unionOf(isString, isMessageSlot)),
-			checks: arrayOf(isCheckResult),
-		},
-		['scope', 'message'],
-	)(value)
-}
+export const isFinding: Guard<Finding> = objectOf(
+	{
+		id: isString,
+		pass: isString,
+		rule: isString,
+		effect: isQualificationEffect,
+		scope: isString,
+		state: isCheckState,
+		message: arrayOf(unionOf(isString, isMessageSlot)),
+		checks: arrayOf(isCheckResult),
+	},
+	['scope', 'message'],
+)
 
 /**
  * Determines whether a value is an open result-side {@link Derivation}.
@@ -143,16 +138,14 @@ export function isFinding(value: unknown): value is Finding {
  * @param value - The value to test
  * @returns True if every published derivation member is valid; false otherwise
  */
-export function isDerivation(value: unknown): value is Derivation {
-	return objectOf({
-		id: isString,
-		value: isNumber,
-		success: isBoolean,
-		trace: arrayOf(isString),
-		refusals: arrayOf(isReasonRefusal),
-		faults: arrayOf(isAuditFault),
-	})(value)
-}
+export const isDerivation: Guard<Derivation> = objectOf({
+	id: isString,
+	value: isNumber,
+	success: isBoolean,
+	trace: arrayOf(isString),
+	refusals: arrayOf(isReasonRefusal),
+	faults: arrayOf(isAuditFault),
+})
 
 /**
  * Determines whether a value is an open {@link QualificationResult} returned by a qualifier.
@@ -167,37 +160,20 @@ export function isDerivation(value: unknown): value is Derivation {
  * @param value - The value to test
  * @returns True if every published qualification-result member is valid; false otherwise
  */
-export function isQualificationResult(value: unknown): value is QualificationResult {
-	return objectOf({
-		id: isString,
-		name: isString,
-		eligibility: isEligibility,
-		scopes: isEligibilityRecord,
-		findings: arrayOf(isFinding),
-		derivations: arrayOf(isDerivation),
-		success: isBoolean,
-		trace: arrayOf(isString),
-		refusals: arrayOf(isReasonRefusal),
-		faults: arrayOf(isAuditFault),
-		repairs: arrayOf(isAuditFault),
-		defaulted: arrayOf(isFieldPath),
-	})(value)
-}
-
-/**
- * Determines whether a value is a {@link QualificationPass} (a quantitative or logical definition).
- *
- * @remarks
- * The guard is exact and requires either complete reason shape, the quantitative definition or
- * the logical one. Nothing is left unchecked, because the reason package owns both authored
- * input shapes.
- *
- * @param value - The value to test
- * @returns True if `value` is a complete reason quantitative or logical definition; false otherwise
- */
-export function isQualificationPass(value: unknown): value is QualificationPass {
-	return isQuantitativeDefinition(value) || isLogicalDefinition(value)
-}
+export const isQualificationResult: Guard<QualificationResult> = objectOf({
+	id: isString,
+	name: isString,
+	eligibility: isEligibility,
+	scopes: isEligibilityRecord,
+	findings: arrayOf(isFinding),
+	derivations: arrayOf(isDerivation),
+	success: isBoolean,
+	trace: arrayOf(isString),
+	refusals: arrayOf(isReasonRefusal),
+	faults: arrayOf(isAuditFault),
+	repairs: arrayOf(isAuditFault),
+	defaulted: arrayOf(isFieldPath),
+})
 
 /**
  * Determines whether a value is an exact {@link Ruling} record.
@@ -209,19 +185,17 @@ export function isQualificationPass(value: unknown): value is QualificationPass 
  * @param value - The value to test
  * @returns True if `value` carries every ruling member and no unknown key; false otherwise
  */
-export function isRuling(value: unknown): value is Ruling {
-	return recordOf(
-		{
-			id: isString,
-			pass: isString,
-			rule: isString,
-			effect: isQualificationEffect,
-			scope: isString,
-			message: isString,
-		},
-		['scope', 'message'],
-	)(value)
-}
+export const isRuling: Guard<Ruling> = recordOf(
+	{
+		id: isString,
+		pass: isString,
+		rule: isString,
+		effect: isQualificationEffect,
+		scope: isString,
+		message: isString,
+	},
+	['scope', 'message'],
+)
 
 /**
  * Determines whether a value is a definition's `metadata`: a record of JSON values.
@@ -237,8 +211,9 @@ export function isRuling(value: unknown): value is Ruling {
  * isDefinitionMetadata({ a: Number.NaN }) // false
  * ```
  */
-export const isDefinitionMetadata = whereOf(isRecord, (record) =>
-	Object.values(record).every(isJSONValue),
+export const isDefinitionMetadata: Guard<Readonly<Record<string, JSONValue>>> = whereOf(
+	isRecord,
+	(record): record is Readonly<Record<string, JSONValue>> => isJSONValue(record),
 )
 
 /**
@@ -253,17 +228,15 @@ export const isDefinitionMetadata = whereOf(isRecord, (record) =>
  * @param value - The value to test
  * @returns True if `value` carries every definition member and no unknown key; false otherwise
  */
-export function isQualificationDefinition(value: unknown): value is QualificationDefinition {
-	return recordOf(
-		{
-			id: isNonEmptyString,
-			name: isNonEmptyString,
-			description: isString,
-			passes: whereOf(arrayOf(isQualificationPass), isNonEmptyArray),
-			rulings: arrayOf(isRuling),
-			metadata: isDefinitionMetadata,
-			shape: isContractShape,
-		},
-		['description', 'rulings', 'metadata', 'shape'],
-	)(value)
-}
+export const isQualificationDefinition: Guard<QualificationDefinition> = recordOf(
+	{
+		id: isNonEmptyString,
+		name: isNonEmptyString,
+		description: isString,
+		passes: whereOf(arrayOf(isDefinition), isNonEmptyArray),
+		rulings: arrayOf(isRuling),
+		metadata: isDefinitionMetadata,
+		shape: isContractShape,
+	},
+	['description', 'rulings', 'metadata', 'shape'],
+)

@@ -17,9 +17,8 @@ import {
 import {
 	CHECK_STATES,
 	checkResultShape,
-	createLogicalDefinitionShape,
+	createDefinitionShape,
 	fieldPathShape,
-	quantitativeDefinitionShape,
 	reasonRefusalShape,
 } from '@orkestrel/reason'
 import { ELIGIBILITIES, QUALIFICATION_EFFECTS } from './constants.js'
@@ -44,7 +43,7 @@ export const rulingShape: ContractShape = objectShape({
  * @remarks
  * `shape` is checked as a recursive contract shape.
  *
- * @returns A shape holding quantitative and logical passes and rulings
+ * @returns A shape holding passes across all four reasoning modes and rulings
  *
  * @example
  * ```ts
@@ -61,7 +60,7 @@ export function createQualificationDefinitionShape(): ContractShape {
 		id: stringShape({ min: 1 }),
 		name: stringShape({ min: 1 }),
 		description: optionalShape(stringShape()),
-		passes: arrayShape(unionShape(quantitativeDefinitionShape, createLogicalDefinitionShape()), {
+		passes: arrayShape(createDefinitionShape(), {
 			min: 1,
 		}),
 		rulings: optionalShape(arrayShape(rulingShape)),

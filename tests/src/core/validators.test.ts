@@ -8,16 +8,22 @@ import {
 	isMessageSlot,
 	isQualificationDefinition,
 	isQualificationEffect,
-	isQualificationPass,
 	isQualificationResult,
 	isRuling,
 } from '@src/core'
 import {
 	createAtom,
 	createCheck,
+	createConstant,
+	createDeduction,
+	createDeductiveDefinition,
+	createEquation,
+	createFact,
 	createLogicalDefinition,
 	createQuantitativeDefinition,
 	createRule,
+	createSymbolicDefinition,
+	createVariable,
 } from '@orkestrel/reason'
 import {
 	buildCyclicRecord,
@@ -495,33 +501,30 @@ describe('validators', () => {
 		})
 	})
 
-	describe('isQualificationPass', () => {
-		it('accepts quantitative and logical definitions', () => {
-			expect(isQualificationPass(capPass)).toBe(true)
-			expect(isQualificationPass(gatesPass)).toBe(true)
-		})
-
-		it('rejects non-pass values', () => {
-			expect(isQualificationPass({ id: 'x' })).toBe(false)
-			expect(isQualificationPass('quantitative')).toBe(false)
-		})
-
-		it('returns false without throwing on hostile input', () => {
-			expect(() => isQualificationPass(buildCyclicRecord())).not.toThrow()
-			expect(isQualificationPass(buildCyclicRecord())).toBe(false)
-		})
-
-		it('rejects a malformed pass value', () => {
-			const malformed: unknown = { id: 'cap', name: 'Cap', reasoning: 'quantitative' }
-			expect(isQualificationPass(malformed)).toBe(false)
-		})
-	})
-
 	describe('isQualificationDefinition', () => {
 		const valid = buildGatesDefinition()
 
 		it('accepts a complete definition', () => {
 			expect(isQualificationDefinition(valid)).toBe(true)
+			expect(isQualificationDefinition({ ...valid, passes: [capPass, gatesPass] })).toBe(true)
+			const symbolicPass = createSymbolicDefinition('sym', 'Symbolic', [
+				createEquation('eq1', createVariable('dti'), createConstant(0.35), 'dti'),
+			])
+			const deductivePass = createDeductiveDefinition(
+				'ded',
+				'Deductive',
+				[createFact('f1', 'human', ['alice'])],
+				[
+					createDeduction(
+						'd1',
+						[createFact('p1', 'human', ['?x'])],
+						createFact('c1', 'eligible', ['?x']),
+					),
+				],
+			)
+			expect(
+				isQualificationDefinition({ ...valid, passes: [symbolicPass, deductivePass, gatesPass] }),
+			).toBe(true)
 		})
 
 		it('rejects a number and null after the pre-guard removal', () => {

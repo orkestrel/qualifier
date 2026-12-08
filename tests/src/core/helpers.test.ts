@@ -35,20 +35,29 @@ import {
 import {
 	createAtom,
 	createCheck,
+	createConstant,
+	createDeduction,
+	createDeductiveDefinition,
+	createEquation,
 	createFactorGroup,
+	createFact,
 	createFieldFactor,
 	createLogicalDefinition,
 	createQuantitativeDefinition,
 	createRule,
 	createStaticFactor,
+	createSymbolicDefinition,
+	createVariable,
 	formatField,
 	ReasonError,
 } from '@orkestrel/reason'
 import {
+	buildDeductiveAnswer,
 	buildFinding,
 	buildLogicalAnswer,
 	buildPermutations,
 	buildQuantitativeAnswer,
+	buildSymbolicAnswer,
 	createRulePass,
 } from '../../setup.js'
 
@@ -320,6 +329,49 @@ describe('helpers', () => {
 			)
 			expect(projection).toEqual({ conclusion: true })
 		})
+
+		it('projects frozen symbolic solutions', () => {
+			const symbolic = createSymbolicDefinition('sym', 'Symbolic', [
+				createEquation('eq1', createVariable('dti'), createConstant(0.35), 'dti'),
+			])
+			const projection = reasonResultToProjection(
+				symbolic,
+				buildSymbolicAnswer({ solutions: { dti: 0.35 }, bindings: { income: 100 } }),
+			)
+			expect(projection).toEqual({ dti: 0.35 })
+			expect(Object.isFrozen(projection)).toBe(true)
+		})
+
+		it('projects frozen deductive counts, zero-seeded null-prototype predicates, and derived facts', () => {
+			const deductive = createDeductiveDefinition(
+				'ded',
+				'Deductive',
+				[createFact('f1', 'human', ['alice'])],
+				[
+					createDeduction(
+						'd1',
+						[createFact('p1', 'human', ['?x'])],
+						createFact('c1', 'eligible', ['?x']),
+					),
+					createDeduction(
+						'd2',
+						[createFact('p2', 'vip', ['?x'])],
+						createFact('c2', 'priority', ['?x']),
+					),
+				],
+			)
+			const derived = [createFact('c1', 'eligible', ['alice'])]
+			const projection = reasonResultToProjection(deductive, buildDeductiveAnswer({ derived }))
+			expect(projection).toEqual({
+				count: 1,
+				predicates: { human: 0, eligible: 1, priority: 0 },
+				derived,
+			})
+			expect(Object.isFrozen(projection)).toBe(true)
+			const predicates = Reflect.get(Object(projection), 'predicates')
+			expect(Object.isFrozen(predicates)).toBe(true)
+			expect(Object.getPrototypeOf(predicates)).toBeNull()
+		})
 	})
 
 	describe('mergeQualificationContext / qualificationToRecord', () => {
@@ -578,6 +630,85 @@ describe('helpers', () => {
 				{ cause: 'malformed', path: ['gates'], rule: 'a' },
 			])
 		})
+
+		it('emits malformed refusals for missing or non-finite symbolic equation targets', () => {
+			const symbolic = createSymbolicDefinition('sym', 'Symbolic', [
+				createEquation('eq1', createVariable('dti'), createConstant(0.3), 'dti'),
+				createEquation('eq2', createVariable('ltv'), createConstant(0.8), 'ltv'),
+				createEquation('eq3', createVariable('toString'), createConstant(1), 'toString'),
+			])
+			const answer = buildSymbolicAnswer({
+				solutions: { dti: Number.NaN },
+			})
+			expect(collectPassRefusals(symbolic, answer)).toEqual([
+				{ cause: 'malformed', equation: 'eq1', key: 'dti', path: ['sym'] },
+				{ cause: 'malformed', equation: 'eq2', key: 'ltv', path: ['sym'] },
+				{ cause: 'malformed', equation: 'eq3', key: 'toString', path: ['sym'] },
+			])
+		})
+
+		it('rejects non-finite extra symbolic solutions, bindings, and invalid deductive confidences', () => {
+			const symbolic = createSymbolicDefinition('sym', 'Symbolic', [
+				createEquation('eq1', createVariable('dti'), createConstant(0.3), 'dti'),
+			])
+			const badSymbolic = buildSymbolicAnswer({
+				solutions: { dti: 0.3, bonus: Number.NaN },
+				bindings: { income: Number.POSITIVE_INFINITY },
+			})
+			expect(collectPassRefusals(symbolic, badSymbolic)).toEqual([
+				{ cause: 'malformed', key: 'bonus', actual: Number.NaN, path: ['sym'] },
+				{ cause: 'malformed', key: 'income', actual: Number.POSITIVE_INFINITY, path: ['sym'] },
+			])
+
+			const deductive = createDeductiveDefinition(
+				'ded',
+				'Deductive',
+				[createFact('f0', 'human', ['alice'])],
+				[
+					createDeduction(
+						'd1',
+						[createFact('p1', 'human', ['?x'])],
+						createFact('c1', 'ok', ['?x']),
+					),
+				],
+			)
+			const badDeductive = buildDeductiveAnswer({
+				derived: [
+					createFact('f1', 'ok', ['alice'], Number.NaN),
+					createFact('f2', 'ok', ['bob'], -0.5),
+					createFact('f3', 'ok', ['carol'], 1.5),
+				],
+			})
+			expect(collectPassRefusals(deductive, badDeductive)).toEqual([
+				{ cause: 'malformed', actual: Number.NaN, path: ['ded'] },
+				{ cause: 'malformed', actual: -0.5, path: ['ded'] },
+				{ cause: 'malformed', actual: 1.5, path: ['ded'] },
+			])
+		})
+
+		it('preserves failed engine-authored refusals and non-finite target bindings on symbolic results', () => {
+			const symbolic = createSymbolicDefinition('sym', 'Symbolic', [
+				createEquation('eq1', createVariable('x'), createConstant(5), 'x'),
+			])
+			const failedOwnRefusal = buildSymbolicAnswer({
+				success: false,
+				solutions: {},
+				bindings: {},
+				refusals: [{ cause: 'malformed', key: 'x' }],
+			})
+			expect(collectPassRefusals(symbolic, failedOwnRefusal)).toEqual([
+				{ cause: 'malformed', key: 'x', path: ['sym'] },
+			])
+
+			const badBindingTarget = buildSymbolicAnswer({
+				success: true,
+				solutions: { x: 5 },
+				bindings: { x: Number.NaN },
+			})
+			expect(collectPassRefusals(symbolic, badBindingTarget)).toEqual([
+				{ cause: 'malformed', key: 'x', actual: Number.NaN, path: ['sym'] },
+			])
+		})
 	})
 
 	describe('mapEngineError', () => {
@@ -668,6 +799,76 @@ describe('helpers', () => {
 			expect(describeUnreadDerivations(definition)).toEqual([
 				"Quantitative pass 'cap' is never read by a later pass",
 			])
+		})
+
+		it('warns for unread symbolic and deductive passes', () => {
+			const sym = createSymbolicDefinition('sym', 'Symbolic', [
+				createEquation('eq1', createVariable('dti'), createConstant(0.3), 'dti'),
+			])
+			const ded = createDeductiveDefinition('ded', 'Deductive', [], [])
+			const definition = createQualificationDefinition('standard', 'Standard', [sym, ded])
+			expect(describeUnreadDerivations(definition)).toEqual([
+				"Symbolic pass 'sym' is never read by a later pass",
+				"Deductive pass 'ded' is never read by a later pass",
+			])
+		})
+
+		it('recognizes three-segment reads, root reads, and later ruling message tokens', () => {
+			const sym = createSymbolicDefinition('sym', 'Symbolic', [
+				createEquation('eq1', createVariable('dti'), createConstant(0.3), 'dti'),
+			])
+			const ded = createDeductiveDefinition('ded', 'Deductive', [], [])
+			const cap = createQuantitativeDefinition('cap', 'Cap', [
+				createFactorGroup('limit', 'sum', [createStaticFactor('base', 100)]),
+			])
+			const readPaths = createLogicalDefinition('gates', 'Gates', [
+				createRule(
+					'r1',
+					[
+						createAtom(['qualification', 'sym', 'dti'], 'below', 0.5),
+						createAtom(['qualification', 'ded', 'predicates', 'eligible'], 'above', 0),
+					],
+					createAtom('ok', 'equals', true),
+				),
+			])
+			const deepDef = createQualificationDefinition('deep', 'Deep', [sym, ded, cap, readPaths], {
+				rulings: [
+					createRuling('r', 'gates', 'r1', 'referral', { message: 'Value {{qualification.cap}}' }),
+				],
+			})
+			expect(describeUnreadDerivations(deepDef)).toEqual([])
+
+			const tokenRead = createLogicalDefinition('token', 'Token', [
+				createRule('r2', [createAtom('x', 'above', 0)], createAtom('ok', 'equals', true)),
+			])
+			const tokenDef = createQualificationDefinition('tok', 'Tok', [sym, tokenRead], {
+				rulings: [
+					createRuling('r', 'token', 'r2', 'referral', {
+						message: 'DTI {{qualification.sym.dti}}',
+					}),
+				],
+			})
+			expect(describeUnreadDerivations(tokenDef)).toEqual([])
+
+			const nearMissDef = createQualificationDefinition('miss', 'Miss', [sym, tokenRead], {
+				rulings: [
+					createRuling('r', 'token', 'r2', 'referral', {
+						message: 'Other {{qualification.sym2}}',
+					}),
+				],
+			})
+			expect(describeUnreadDerivations(nearMissDef)).toEqual([
+				"Symbolic pass 'sym' is never read by a later pass",
+			])
+
+			const rootDef = createQualificationDefinition('root', 'Root', [sym, ded, tokenRead], {
+				rulings: [
+					createRuling('r', 'token', 'r2', 'referral', {
+						message: 'All {{qualification}}',
+					}),
+				],
+			})
+			expect(describeUnreadDerivations(rootDef)).toEqual([])
 		})
 	})
 })
@@ -819,5 +1020,24 @@ describe('scanDefinitionShape', () => {
 		expect(
 			scanDefinitionShape(createQualificationDefinition('d', 'd', [], { shape: reserved })).errors,
 		).toEqual(["Shape declares the reserved key 'qualification'"])
+	})
+
+	it('scans symbolic equation reads against the shape and accepts deductive passes', () => {
+		const symbolic = createSymbolicDefinition(
+			'sym',
+			'Symbolic',
+			[
+				createEquation('eq1', createVariable('dti'), createVariable('unknown'), 'dti'),
+				createEquation('eq2', createVariable('fixed'), createVariable('solved'), 'solved'),
+			],
+			{ variables: { fixed: 500 } },
+		)
+		const deductive = createDeductiveDefinition('ded', 'Deductive', [], [])
+		const symShape = objectShape({ solved: numberShape() })
+		const scanned = scanDefinitionShape(
+			createQualificationDefinition('d', 'd', [symbolic, deductive], { shape: symShape }),
+		)
+		expect(scanned.errors).toEqual(['Field "unknown" is read, and the shape does not declare it'])
+		expect(scanned.warnings).toEqual([])
 	})
 })

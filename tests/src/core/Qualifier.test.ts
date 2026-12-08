@@ -5,6 +5,7 @@ import {
 	booleanShape,
 	createContract,
 	errorToMessage,
+	isContractError,
 	isString,
 	numberShape,
 	objectShape,
@@ -28,17 +29,27 @@ import {
 	createAtom,
 	createCheck,
 	createCompound,
+	createConstant,
+	createDeduction,
+	createDeductiveDefinition,
+	createDeductiveReasoner,
+	createEquation,
 	createEvaluator,
+	createFact,
 	createFactorGroup,
 	createFieldFactor,
 	createLogicalDefinition,
 	createLogicalReasoner,
+	createOperation,
 	createQuantitativeDefinition,
 	createQuantitativeReasoner,
 	createReason,
 	createRule,
 	createStaticFactor,
+	createSymbolicDefinition,
+	createSymbolicReasoner,
 	createTransform,
+	createVariable,
 	isReasonValidationResult,
 	nestRefusals,
 	PROJECTION_NODE_LIMIT,
@@ -46,9 +57,6 @@ import {
 } from '@orkestrel/reason'
 import { captureError, createRecorder, invokeUnchecked, requireValue } from '@orkestrel/test'
 import {
-	createCannedEngine,
-	createCountedAnswer,
-	createCountingReason,
 	buildCapExcessGatesDefinition,
 	buildConditionDefinition,
 	buildContinuingLogicalDefinition,
@@ -60,10 +68,17 @@ import {
 	buildQuantitativeAnswer,
 	buildReferralDefinition,
 	buildScopedWindDefinition,
+	buildSymbolicAnswer,
+	createCannedEngine,
+	createCountedAnswer,
+	createCountingReason,
 	createFailingEngine,
+	createObservedEngine,
 	createRulePass,
 	createShiftingAnswer,
+	createSubclassArray,
 	expectNoForbiddenKeys,
+	freezeTree,
 	matchesFieldPath,
 	runQualification,
 } from '../../setup.js'
@@ -1987,5 +2002,512 @@ describe('Qualifier — what the review broke', () => {
 		expect(Object.isFrozen(result.defaulted)).toBe(true)
 		expect(Object.isFrozen(result.faults)).toBe(true)
 		qualifier.destroy()
+	})
+
+	it('qualifies all four reasoning passes end to end with zero-seeded deductive predicates', () => {
+		const qualifier = createQualifier()
+		const cap = createQuantitativeDefinition('cap', 'Cap', [
+			createFactorGroup('limit', 'sum', [createFieldFactor('base', 'total', { weight: 0.5 })]),
+		])
+		const sym = createSymbolicDefinition('sym', 'DTI', [
+			createEquation(
+				'eq1',
+				createVariable('dti'),
+				createOperation('divide', createVariable('debt'), createVariable('income')),
+				'dti',
+			),
+		])
+		const ded = createDeductiveDefinition(
+			'ded',
+			'Eligibility facts',
+			[createFact('f1', 'tierRule', ['gold'])],
+			[
+				createDeduction(
+					'd1',
+					[createFact('p1', 'has', ['tier', '?x']), createFact('p2', 'tierRule', ['?x'])],
+					createFact('c1', 'eligible', ['?x']),
+				),
+				createDeduction(
+					'd2',
+					[createFact('p3', 'has', ['vip', true])],
+					createFact('c2', 'vip', ['applicant']),
+				),
+			],
+		)
+		const gates = createLogicalDefinition('gates', 'Gates', [
+			createRule(
+				'qualified',
+				[
+					createAtom(['qualification', 'cap'], 'from', 400_000),
+					createAtom(['qualification', 'sym', 'dti'], 'below', 0.4),
+					createAtom(['qualification', 'ded', 'predicates', 'eligible'], 'above', 0),
+				],
+				createAtom('ok', 'equals', true),
+			),
+			createRule(
+				'vip-check',
+				[createAtom(['qualification', 'ded', 'predicates', 'vip'], 'above', 0)],
+				createAtom('vip', 'equals', true),
+			),
+		])
+		const definition = createQualificationDefinition('full', 'Full', [cap, sym, ded, gates], {
+			rulings: [
+				createRuling('q', 'gates', 'qualified', 'referral', {
+					message: 'DTI {{qualification.sym.dti}} count {{qualification.ded.count}}',
+				}),
+				createRuling('v', 'gates', 'vip-check', 'restriction'),
+			],
+		})
+		expect(qualifier.validate(definition)).toEqual({ valid: true, errors: [], warnings: [] })
+		const result = qualifier.qualify(
+			{ total: 1_000_000, debt: 300, income: 1000, tier: 'gold' },
+			definition,
+		)
+		expect(result.success).toBe(true)
+		expect(result.faults).toEqual([])
+		expect(result.eligibility).toBe('referral')
+		expect(result.derivations.map((derivation) => derivation.value)).toEqual([500_000])
+		expect(result.findings[0]?.state).toBe('met')
+		expect(result.findings[0]?.message).toEqual([
+			'DTI ',
+			{ field: ['qualification', 'sym', 'dti'], actual: 0.3 },
+			' count ',
+			{ field: ['qualification', 'ded', 'count'], actual: 1 },
+		])
+		expect(result.findings[1]?.state).toBe('unmet')
+		expect(result.findings[1]?.checks[0]?.actual).toBe(0)
+		qualifier.destroy()
+	})
+
+	it('refuses a foreign symbolic engine omitting or non-finiting an equation target', () => {
+		const sym = createSymbolicDefinition('sym', 'Sym', [
+			createEquation('eq1', createVariable('dti'), createConstant(0.3), 'dti'),
+		])
+		const definition = createQualificationDefinition('d', 'd', [sym])
+		for (const solutions of [{}, { dti: Number.POSITIVE_INFINITY }]) {
+			const qualifier = createQualifier({
+				engine: createCannedEngine(buildSymbolicAnswer({ solutions })),
+				validate: false,
+			})
+			const result = qualifier.qualify({}, definition)
+			expect(result.success).toBe(false)
+			expect(result.refusals).toEqual([
+				{ cause: 'malformed', equation: 'eq1', key: 'dti', path: ['sym'] },
+			])
+			qualifier.destroy()
+		}
+	})
+
+	it.each<[string, unknown]>([
+		['an unknown key', { bogus: 1 }],
+		['a non-boolean trace', { trace: 'no' }],
+		['a non-boolean validate', { validate: 1 }],
+		['an invalid engine', { engine: {} }],
+		['a non-object option value', 123],
+	])('rejects %s in options with ContractError', (_name, invalid) => {
+		const error = captureError(() => invokeUnchecked<unknown>(null, createQualifier, [invalid]))
+		expect(isContractError(error)).toBe(true)
+	})
+
+	it('clears owned and foreign trace channels when trace is false after validating foreign results', () => {
+		const cap = createQuantitativeDefinition('cap', 'Cap', [
+			createFactorGroup('limit', 'sum', [createStaticFactor('base', 500)]),
+		])
+		const owned = createQualifier({ trace: false })
+		const ownedDerive = createRecorder<readonly [Derivation]>()
+		owned.emitter.on('derive', ownedDerive.handler)
+		const ownedResult = owned.qualify({}, createQualificationDefinition('d', 'd', [cap]))
+		expect(ownedResult.trace).toEqual([])
+		expect(ownedResult.derivations[0]?.trace).toEqual([])
+		expect(ownedDerive.calls[0]?.[0].trace).toEqual([])
+		owned.destroy()
+
+		const foreignDerive = createRecorder<readonly [Derivation]>()
+		const foreign = createQualifier({
+			engine: createCannedEngine(buildQuantitativeAnswer({ value: 250, trace: ['secret: step'] })),
+			validate: false,
+			trace: false,
+			on: { derive: foreignDerive.handler },
+		})
+		const foreignResult = foreign.qualify({}, createQualificationDefinition('d', 'd', [cap]))
+		expect(foreignResult.trace).toEqual([])
+		expect(foreignResult.derivations[0]?.trace).toEqual([])
+		expect(foreignDerive.calls[0]?.[0].trace).toEqual([])
+		foreign.destroy()
+
+		const badTrace = createQualifier({
+			engine: createCannedEngine({ ...buildQuantitativeAnswer(), trace: [123] }),
+			validate: false,
+			trace: false,
+		})
+		const refused = badTrace.qualify({}, createQualificationDefinition('d', 'd', [cap]))
+		expect(refused.success).toBe(false)
+		expect(refused.refusals).toEqual([{ cause: 'malformed', path: ['cap'] }])
+		badTrace.destroy()
+
+		const badValue = createQualifier({
+			engine: createCannedEngine(
+				buildQuantitativeAnswer({ value: Number.NaN, trace: ['secret: nan'] }),
+			),
+			validate: false,
+			trace: false,
+		})
+		const malformedValue = badValue.qualify({}, createQualificationDefinition('d', 'd', [cap]))
+		expect(malformedValue.success).toBe(false)
+		expect(malformedValue.trace).toEqual([])
+		expect(malformedValue.derivations[0]?.trace).toEqual([])
+		expect(malformedValue.refusals).toEqual([
+			{ cause: 'malformed', actual: Number.NaN, path: ['cap'] },
+		])
+		badValue.destroy()
+	})
+
+	it('matches unpruned foreign execution across all four reasonings and keeps ruling token targets live', () => {
+		const cap = createQuantitativeDefinition('cap', 'Cap', [
+			createFactorGroup('limit', 'sum', [createStaticFactor('base', 500)]),
+		])
+		const sym = createSymbolicDefinition('sym', 'Sym', [
+			createEquation('eq1', createVariable('dti'), createConstant(0.3), 'dti'),
+		])
+		const ded = createDeductiveDefinition(
+			'ded',
+			'Ded',
+			[createFact('f1', 'a', ['x'])],
+			[createDeduction('d1', [createFact('p1', 'a', ['?v'])], createFact('c1', 'b', ['?v']))],
+		)
+		const gate1 = createLogicalDefinition('gate1', 'Gate 1', [
+			createRule('r1', [createAtom('x', 'above', 0)], createAtom('ok1', 'equals', true)),
+		])
+		const gate2 = createLogicalDefinition('gate2', 'Gate 2', [
+			createRule('r2', [createAtom('x', 'above', 0)], createAtom('ok2', 'equals', true)),
+		])
+		const definition = createQualificationDefinition('d', 'd', [cap, sym, ded, gate1, gate2], {
+			rulings: [
+				createRuling('f1', 'gate1', 'r1', 'referral', { message: 'Cap {{qualification.cap}}' }),
+				createRuling('f2', 'gate2', 'r2', 'referral', {
+					message: 'DTI {{qualification.sym.dti}} Pred {{qualification.ded.predicates.b}}',
+				}),
+			],
+		})
+		const owned = createQualifier()
+		const borrowed = createQualifier({
+			engine: createReason({
+				reasoners: [
+					createQuantitativeReasoner(),
+					createLogicalReasoner(),
+					createSymbolicReasoner(),
+					createDeductiveReasoner(),
+				],
+				bail: false,
+			}),
+		})
+		expect(owned.qualify({ x: 1 }, definition)).toEqual(borrowed.qualify({ x: 1 }, definition))
+		owned.destroy()
+		borrowed.destroy()
+	})
+
+	it('retains all earlier projections when a later pass reads root qualification', () => {
+		const cap = createQuantitativeDefinition('cap', 'Cap', [
+			createFactorGroup('limit', 'sum', [createStaticFactor('base', 500)]),
+		])
+		const sym = createSymbolicDefinition('sym', 'Sym', [
+			createEquation('eq1', createVariable('dti'), createConstant(0.3), 'dti'),
+		])
+		const gate = createLogicalDefinition('gate', 'Gate', [
+			createRule(
+				'r1',
+				[createAtom(['qualification'], 'not', null)],
+				createAtom('ok', 'equals', true),
+			),
+		])
+		const definition = createQualificationDefinition('root', 'Root', [cap, sym, gate], {
+			rulings: [createRuling('r', 'gate', 'r1', 'referral', { message: 'All {{qualification}}' })],
+		})
+		const qualifier = createQualifier()
+		const result = qualifier.qualify({}, definition)
+		expect(result.findings[0]?.message).toEqual([
+			'All ',
+			{ field: ['qualification'], actual: { cap: 500, sym: { dti: 0.3 } } },
+		])
+		qualifier.destroy()
+	})
+
+	it('keeps earlier projections when the engine is borrowed', () => {
+		const observed = createObservedEngine({
+			reasoners: [createQuantitativeReasoner(), createLogicalReasoner()],
+			bail: false,
+		})
+		const cap = createQuantitativeDefinition('cap', 'Cap', [
+			createFactorGroup('limit', 'sum', [createStaticFactor('base', 100)]),
+		])
+		const mid = createLogicalDefinition('mid', 'Mid', [
+			createRule('r1', [createAtom('x', 'above', 0)], createAtom('m', 'equals', true)),
+		])
+		const trailing = createLogicalDefinition('trailing', 'Trailing', [
+			createRule('r2', [createAtom('x', 'above', 0)], createAtom('t', 'equals', true)),
+		])
+		const qualifier = createQualifier({ engine: observed.engine, validate: false })
+		qualifier.qualify({ x: 1 }, createQualificationDefinition('d', 'd', [cap, mid, trailing]))
+		expect(Reflect.get(observed.subjects.calls[1]?.[0] ?? {}, QUALIFICATION_KEY)).toEqual({
+			cap: 100,
+		})
+		expect(Reflect.get(observed.subjects.calls[2]?.[0] ?? {}, QUALIFICATION_KEY)).toEqual({
+			cap: 100,
+			mid: { m: true, conclusion: true },
+		})
+		qualifier.destroy()
+	})
+
+	it('caches validation and plans for deeply frozen definitions only while rejecting subclass arrays from cache', () => {
+		const counting = createCountingReason({
+			reasoners: [createQuantitativeReasoner(), createLogicalReasoner()],
+			bail: false,
+		})
+		const qualifier = createQualifier({ engine: counting })
+		const pass = createRulePass()
+		const frozen = freezeTree(createQualificationDefinition('frozen', 'Frozen', [pass]))
+		qualifier.validate(frozen)
+		qualifier.validate(frozen)
+		expect(counting.validations.count).toBe(1)
+
+		const subclassed = Object.freeze({
+			id: 'sub',
+			name: 'Sub',
+			passes: Object.freeze(createSubclassArray([pass])),
+		})
+		qualifier.validate(subclassed)
+		qualifier.validate(subclassed)
+		expect(counting.validations.count).toBe(3)
+		qualifier.destroy()
+
+		const cap = createQuantitativeDefinition('cap', 'Cap', [
+			createFactorGroup('limit', 'sum', [createStaticFactor('base', 500)]),
+		])
+		const gates = createLogicalDefinition('gates', 'Gates', [
+			createRule('r1', [createAtom('x', 'above', 0)], createAtom('ok', 'equals', true)),
+		])
+		const rulings = [createRuling('r', 'gates', 'r1', 'referral', { message: 'Before' })]
+		const mutable = {
+			id: 'mut',
+			name: 'Mutable',
+			passes: [cap, gates],
+			rulings,
+		}
+		const planChecker = createQualifier({ validate: false })
+		expect(planChecker.qualify({ x: 1 }, mutable).findings[0]?.message).toEqual(['Before'])
+		rulings.splice(
+			0,
+			1,
+			createRuling('r', 'gates', 'r1', 'referral', { message: 'After {{qualification.cap}}' }),
+		)
+		expect(planChecker.qualify({ x: 1 }, mutable).findings[0]?.message).toEqual([
+			'After ',
+			{ field: ['qualification', 'cap'], actual: 500 },
+		])
+		planChecker.destroy()
+	})
+
+	it('preserves empty qualification root, symbolic __proto__, unbound symbolic root reads, mutable rule mutations, and non-enumerable subject parity', () => {
+		const engine = createReason({
+			reasoners: [
+				createQuantitativeReasoner(),
+				createLogicalReasoner(),
+				createSymbolicReasoner(),
+				createDeductiveReasoner(),
+			],
+			bail: false,
+		})
+		const owned = createQualifier()
+		const injected = createQualifier({ engine })
+
+		const faultPass = createQuantitativeDefinition('cap', 'Cap', [
+			createFactorGroup('g', 'sum', [createFieldFactor('m', 'missing')]),
+		])
+		const rootGate = createLogicalDefinition('root', 'Root', [
+			createRule(
+				'r1',
+				[createAtom(['qualification'], 'not', null)],
+				createAtom('ok', 'equals', true),
+			),
+		])
+		const rootDef = createQualificationDefinition('root-def', 'RootDef', [faultPass, rootGate], {
+			rulings: [createRuling('r', 'root', 'r1', 'condition', { message: 'Ctx={{qualification}}' })],
+		})
+		expect(owned.qualify({}, rootDef)).toEqual(injected.qualify({}, rootDef))
+
+		const protoDef = freezeTree(
+			createQualificationDefinition(
+				'proto',
+				'Proto',
+				[
+					createSymbolicDefinition('sym', 'Sym', [
+						createEquation('e1', createVariable('__proto__'), createConstant(42), '__proto__'),
+					]),
+					createLogicalDefinition('g', 'G', [
+						createRule(
+							'r1',
+							[createAtom(['qualification', 'sym', '__proto__'], 'equals', 42)],
+							createAtom('hit', 'equals', true),
+						),
+					]),
+				],
+				{ rulings: [createRuling('r', 'g', 'r1', 'restriction')] },
+			),
+		)
+		const protoOwned = owned.qualify({ x: 1 }, protoDef)
+		expect(protoOwned).toEqual(injected.qualify({ x: 1 }, protoDef))
+		expect(protoOwned.eligibility).toBe('referral')
+		expect(protoOwned.refusals).toEqual([
+			{ cause: 'malformed', equation: 'e1', key: '__proto__', path: ['sym'] },
+		])
+
+		const symQualDef = createQualificationDefinition('sym-root', 'SymRoot', [
+			createQuantitativeDefinition('cap', 'Cap', [
+				createFactorGroup('g', 'sum', [createStaticFactor('flat', 100)]),
+			]),
+			createSymbolicDefinition('sym', 'Sym', [
+				createEquation('e1', createVariable('y'), createVariable('qualification'), 'y'),
+			]),
+		])
+		expect(owned.qualify({}, symQualDef)).toEqual(injected.qualify({}, symQualDef))
+
+		const ruleA = createRule('dup', [createAtom('x', 'above', 0)], createAtom('ok', 'equals', true))
+		const mutRules = [ruleA]
+		const mutDef = createQualificationDefinition(
+			'mut-dup',
+			'MutDup',
+			[createLogicalDefinition('gates', 'Gates', mutRules)],
+			{ rulings: [createRuling('r', 'gates', 'dup', 'restriction')] },
+		)
+		expect(owned.qualify({ x: 1 }, mutDef).eligibility).toBe('ineligible')
+		expect(injected.qualify({ x: 1 }, mutDef).eligibility).toBe('ineligible')
+		mutRules.push(ruleA)
+		const ownedDup = owned.qualify({ x: 1 }, mutDef)
+		const injectedDup = injected.qualify({ x: 1 }, mutDef)
+		expect(ownedDup).toEqual(injectedDup)
+		expect(ownedDup.eligibility).toBe('referral')
+		expect(ownedDup.refusals).toEqual([{ cause: 'malformed', path: ['gates'], rule: 'dup' }])
+
+		const nonEnum = Object.defineProperty({ id: 's1' }, 'age', { value: 30, enumerable: false })
+		const ageDef = createQualificationDefinition(
+			'age-check',
+			'Age',
+			[
+				createLogicalDefinition('gates', 'Gates', [
+					createRule('r1', [createAtom('age', 'above', 18)], createAtom('adult', 'equals', true)),
+				]),
+			],
+			{ rulings: [createRuling('r', 'gates', 'r1', 'restriction')] },
+		)
+		expect(owned.qualify(nonEnum, ageDef)).toEqual(injected.qualify(nonEnum, ageDef))
+		expect(owned.qualify(nonEnum, ageDef).eligibility).toBe('referral')
+
+		const badOpt = captureError(() =>
+			invokeUnchecked<unknown>(undefined, createQualifier, [{ trace: 'no' }]),
+		)
+		expect(isContractError(badOpt) && badOpt.message.startsWith('Qualifier:')).toBe(true)
+
+		// Root Date term preserved identically on default #owned vs !#owned (deductive -> logical)
+		const dt = new Date('2026-01-01T00:00:00.000Z')
+		const seenFact = invokeUnchecked<ReturnType<typeof createFact>>(undefined, createFact, [
+			'f-seen',
+			'seen',
+			[dt],
+		])
+		const dtDef = freezeTree(
+			createQualificationDefinition(
+				'dt-def',
+				'DateDef',
+				[
+					createDeductiveDefinition(
+						'ded',
+						'Ded',
+						[seenFact],
+						[
+							createDeduction(
+								'd1',
+								[createFact('p1', 'seen', ['?t'])],
+								createFact('c1', 'noted', ['?t']),
+							),
+						],
+					),
+					createLogicalDefinition('gate', 'Gate', [
+						createRule(
+							'r1',
+							[createAtom(['qualification', 'ded', 'derived', '0', 'terms', '0'], 'not', null)],
+							createAtom('ok', 'equals', true),
+						),
+					]),
+				],
+				{
+					rulings: [
+						createRuling('r', 'gate', 'r1', 'condition', {
+							message: 'at={{qualification.ded.derived.0.terms.0}}',
+						}),
+					],
+				},
+			),
+		)
+		const ownedDt = owned.qualify({}, dtDef)
+		const injectedDt = injected.qualify({}, dtDef)
+		expect(ownedDt).toEqual(injectedDt)
+		expect(ownedDt.findings[0]?.checks[0]?.actual instanceof Date).toBe(true)
+		expect(injectedDt.findings[0]?.checks[0]?.actual instanceof Date).toBe(true)
+
+		// Logical conclusion targeting 'qualification' or ['qualification', 'cap'] supplied parity
+		const cap500 = createQuantitativeDefinition('cap', 'Cap', [
+			createFactorGroup('g', 'sum', [createStaticFactor('flat', 500)]),
+		])
+		for (const targetField of ['qualification', ['qualification', 'cap']] as const) {
+			const suppliedDef = freezeTree(
+				createQualificationDefinition(
+					'supplied-root',
+					'Supplied',
+					[
+						cap500,
+						createLogicalDefinition('gates', 'Gates', [
+							createRule(
+								'r1',
+								[createAtom('x', 'equals', 1)],
+								createAtom(targetField, 'equals', true),
+							),
+						]),
+					],
+					{ rulings: [createRuling('r', 'gates', 'r1', 'restriction')] },
+				),
+			)
+			expect(owned.qualify({ x: 1 }, suppliedDef)).toEqual(injected.qualify({ x: 1 }, suppliedDef))
+			expect(owned.qualify({ x: 1 }, suppliedDef).success).toBe(false)
+		}
+
+		// Per-pass shape under validate: false keeps qualification root live for SubjectDoor parity
+		const ownedNoVal = createQualifier({ validate: false })
+		const injectedNoVal = createQualifier({ engine, validate: false })
+		const passShaped = freezeTree(
+			createQualificationDefinition('pass-shaped', 'PassShaped', [
+				cap500,
+				createLogicalDefinition(
+					'p1',
+					'P1',
+					[createRule('r1', [createAtom('age', 'above', 18)], createAtom('ok', 'equals', true))],
+					{
+						shape: objectShape({
+							age: numberShape(),
+							qualification: objectShape({ cap: numberShape() }),
+						}),
+					},
+				),
+			]),
+		)
+		expect(ownedNoVal.qualify({ age: 30 }, passShaped)).toEqual(
+			injectedNoVal.qualify({ age: 30 }, passShaped),
+		)
+		expect(ownedNoVal.qualify({ age: 30 }, passShaped).success).toBe(true)
+		ownedNoVal.destroy()
+		injectedNoVal.destroy()
+
+		owned.destroy()
+		injected.destroy()
+		engine.destroy()
 	})
 })

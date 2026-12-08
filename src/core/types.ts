@@ -3,8 +3,7 @@ import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkes
 import type {
 	CheckResult,
 	CheckState,
-	LogicalDefinition,
-	QuantitativeDefinition,
+	Definition,
 	ReasonInterface,
 	ReasonRefusal,
 	ReasonValidationResult,
@@ -17,8 +16,8 @@ export type Eligibility = 'eligible' | 'ineligible' | 'referral'
 /** Represents an authored ruling's eligibility impact. */
 export type QualificationEffect = 'restriction' | 'referral' | 'condition'
 
-/** Represents one ordered derivation or rule pass. */
-export type QualificationPass = QuantitativeDefinition | LogicalDefinition
+/** Represents one ordered reasoning pass across all supported reasonings. */
+export type QualificationPass = Definition
 
 /** Represents one pass's internal working projection. */
 export type QualificationProjection = number | boolean | Readonly<Record<string, unknown>>
@@ -168,12 +167,15 @@ export type QualifierEventMap = {
  * @remarks
  * `engine` injects a reason engine that stays caller-owned and is never destroyed; an
  * absent `engine` makes the qualifier create and own one. `validate` runs semantic
- * validation before every qualification. Default: `true`. `on` carries the initial emitter
+ * validation before every qualification. Default: `true`. `trace` — if `true`, records
+ * pass trace lines; if `false`, configures owned reasoners and leaves `QualificationResult.trace`
+ * and `Derivation.trace` empty (`[]`). Default: `true`. `on` carries the initial emitter
  * hooks, and `error` handles a listener throw.
  */
 export interface QualifierOptions {
 	readonly engine?: ReasonInterface
 	readonly validate?: boolean
+	readonly trace?: boolean
 	readonly on?: EmitterHooks<QualifierEventMap>
 	readonly error?: EmitterErrorHandler
 }

@@ -10,6 +10,7 @@ import type {
 } from '@src/core'
 import type {
 	Comparison,
+	DeductiveResult,
 	Definition,
 	Factor,
 	LogicalDefinition,
@@ -23,6 +24,7 @@ import type {
 	ReasonResult,
 	ReasonValidationResult,
 	Subject,
+	SymbolicResult,
 } from '@orkestrel/reason'
 import type { MatrixCase, MatrixSubject, RecorderInterface, StateScenario } from '@orkestrel/test'
 import {
@@ -66,9 +68,11 @@ import { Emitter } from '@orkestrel/emitter'
 import { captureError, createRecorder } from '@orkestrel/test'
 import {
 	CHECK_STATES,
+	collectVariables,
 	createAtom,
 	createCheck,
 	createCompound,
+	createDeductiveReasoner,
 	createFactorGroup,
 	createFieldFactor,
 	createLogicalDefinition,
@@ -79,9 +83,13 @@ import {
 	createReason,
 	createRule,
 	createStaticFactor,
+	createSymbolicReasoner,
 	createTransform,
 	extractAtoms,
+	isDeductiveDefinition,
 	isLogicalDefinition,
+	isQuantitativeDefinition,
+	isSymbolicDefinition,
 	Reason,
 	REASON_REFUSAL_CAUSES,
 } from '@orkestrel/reason'
@@ -188,6 +196,60 @@ class CountingReason extends Reason {
 	}
 }
 
+class SubclassArray<T> extends Array<T> {}
+
+/** Creates an `Array` subclass instance carrying `items` for definition cache tests. */
+export function createSubclassArray<T>(items: readonly T[]): T[] {
+	return [...items].reduce<T[]>((list, item) => {
+		list.push(item)
+		return list
+	}, new SubclassArray<T>())
+}
+
+/** Freezes an object tree recursively for immutable definition cache tests. */
+export function freezeTree<T>(value: T): T {
+	if (!isObject(value) || Object.isFrozen(value)) return value
+	Object.freeze(value)
+	for (const key of Reflect.ownKeys(value)) {
+		freezeTree(Reflect.get(value, key))
+	}
+	return value
+}
+
+class ObservedReason extends Reason {
+	readonly validations = createRecorder<[Definition]>()
+	readonly subjects = createRecorder<readonly [Subject, Definition]>()
+
+	override validate(definition: Definition): ReasonValidationResult {
+		this.validations.handler(definition)
+		return super.validate(definition)
+	}
+
+	override reason(subjects: readonly Subject[], definition: Definition): readonly ReasonResult[]
+	override reason(subject: Subject, definition: Definition): ReasonResult
+	override reason(
+		subject: Subject | readonly Subject[],
+		definition: Definition,
+	): ReasonResult | readonly ReasonResult[] {
+		if (isArray(subject)) {
+			for (const entry of subject) this.subjects.handler(entry, definition)
+			return super.reason(subject, definition)
+		}
+		this.subjects.handler(subject, definition)
+		return super.reason(subject, definition)
+	}
+}
+
+/** Creates a real engine that records validation calls and the subjects passed to each pass. */
+export function createObservedEngine(options: ReasonOptions): {
+	readonly engine: ReasonInterface
+	readonly subjects: RecorderInterface<readonly [Subject, Definition]>
+	readonly validations: RecorderInterface<readonly [Definition]>
+} {
+	const engine = new ObservedReason(options)
+	return { engine, subjects: engine.subjects, validations: engine.validations }
+}
+
 /** Creates a real engine that counts what it is asked to validate. */
 export function createCountingReason(options: ReasonOptions) {
 	return new CountingReason(options)
@@ -271,6 +333,37 @@ export function buildQuantitativeAnswer(
 		value: 1,
 		groups: [],
 		count: 0,
+		success: true,
+		trace: [],
+		refusals: [],
+		faults: [],
+		repairs: [],
+		defaulted: [],
+		...overrides,
+	}
+}
+
+/** Builds a settled symbolic answer, with the members a case gives. */
+export function buildSymbolicAnswer(overrides: Partial<SymbolicResult> = {}): SymbolicResult {
+	return {
+		reasoning: 'symbolic',
+		solutions: { x: 1 },
+		bindings: {},
+		success: true,
+		trace: [],
+		refusals: [],
+		faults: [],
+		repairs: [],
+		defaulted: [],
+		...overrides,
+	}
+}
+
+/** Builds a settled deductive answer, with the members a case gives. */
+export function buildDeductiveAnswer(overrides: Partial<DeductiveResult> = {}): DeductiveResult {
+	return {
+		reasoning: 'deductive',
+		derived: [],
 		success: true,
 		trace: [],
 		refusals: [],
@@ -584,11 +677,21 @@ export function collectPassFields(pass: QualificationPass): readonly FieldPath[]
 			),
 		)
 	}
-	return pass.groups.flatMap((group) =>
-		group.factors.flatMap((factor) =>
-			factor.source.origin === 'field' ? [factor.source.field] : [],
-		),
-	)
+	if (isQuantitativeDefinition(pass)) {
+		return pass.groups.flatMap((group) =>
+			group.factors.flatMap((factor) =>
+				factor.source.origin === 'field' ? [factor.source.field] : [],
+			),
+		)
+	}
+	if (isSymbolicDefinition(pass)) {
+		return pass.equations.flatMap((equation) => [
+			...collectVariables(equation.left),
+			...collectVariables(equation.right),
+		])
+	}
+	if (isDeductiveDefinition(pass)) return []
+	return []
 }
 
 /** Collects every path a definition's ruling messages interpolate. */
@@ -613,7 +716,7 @@ export function inspectRulingTargets(definition: QualificationDefinition): reado
 			continue
 		}
 		if (!isLogicalDefinition(pass)) {
-			problems.push(`ruling ${ruling.id} names quantitative pass ${ruling.pass}`)
+			problems.push(`ruling ${ruling.id} names non-logical pass ${ruling.pass}`)
 			continue
 		}
 		if (!pass.rules.some((entry) => entry.id === ruling.rule)) {
@@ -791,7 +894,12 @@ export function runQualification(
 	thrown?: string,
 ): QualifiedRun {
 	const engine = createReason({
-		reasoners: [createQuantitativeReasoner(), createLogicalReasoner()],
+		reasoners: [
+			createQuantitativeReasoner(),
+			createLogicalReasoner(),
+			createSymbolicReasoner(),
+			createDeductiveReasoner(),
+		],
 		bail: false,
 		validate: false,
 	})
