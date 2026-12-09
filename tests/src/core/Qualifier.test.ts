@@ -3,8 +3,6 @@ import type { Derivation } from '@src/core'
 import { describe, expect, it } from 'vitest'
 import {
 	booleanShape,
-	createContract,
-	errorToMessage,
 	isContractError,
 	isString,
 	numberShape,
@@ -1175,16 +1173,17 @@ describe('Qualifier — the door', () => {
 
 	it('emits no path on a door refusal because no pass ran', () => {
 		const qualifier = createQualifier()
-		const edited = { ...definition }
-		qualifier.qualify({ age: 30 }, edited)
-		// A definition is checked once, so an edit in place reaches the door.
-		Object.assign(edited, { shape: { category: 'nope' } })
-		const error = captureError(() =>
-			invokeUnchecked<unknown>(undefined, createContract, [{ category: 'nope' }]),
-		)
-		const result = qualifier.qualify({ age: 30 }, edited)
+		const hostile = Object.defineProperty({}, 'age', {
+			enumerable: true,
+			get() {
+				throw new Error('door getter boom')
+			},
+		})
+		const result = qualifier.qualify(hostile, definition)
 		expect(result.eligibility).toBe('referral')
-		expect(result.refusals).toEqual([{ cause: 'thrown', message: errorToMessage(error) }])
+		expect(result.refusals).toEqual([
+			{ cause: 'thrown', message: 'compileAuditor: object could not be read' },
+		])
 		expect(result.faults).toEqual([])
 		expect(result.trace).toEqual([])
 		qualifier.destroy()
@@ -1276,11 +1275,11 @@ describe('Qualifier — validate reads each pass through the engine', () => {
 		qualifier.destroy()
 	})
 
-	it('validates each definition once and caches validity by identity', () => {
+	it('validates each frozen definition once and caches validity by identity', () => {
 		const pass = createLogicalDefinition('gates', 'Gates', [
 			createRule('r', [createAtom('age', 'from', 18)], okay),
 		])
-		const definition = createQualificationDefinition('d', 'd', [pass])
+		const definition = freezeTree(createQualificationDefinition('d', 'd', [pass]))
 		const engine = createCountingReason({ reasoners: [createLogicalReasoner()], bail: false })
 		const qualifier = createQualifier({ engine })
 		qualifier.qualify({ age: 30 }, definition)
@@ -2382,11 +2381,23 @@ describe('Qualifier — what the review broke', () => {
 		expect(owned.qualify({ x: 1 }, mutDef).eligibility).toBe('ineligible')
 		expect(injected.qualify({ x: 1 }, mutDef).eligibility).toBe('ineligible')
 		mutRules.push(ruleA)
-		const ownedDup = owned.qualify({ x: 1 }, mutDef)
-		const injectedDup = injected.qualify({ x: 1 }, mutDef)
-		expect(ownedDup).toEqual(injectedDup)
-		expect(ownedDup.eligibility).toBe('referral')
-		expect(ownedDup.refusals).toEqual([{ cause: 'malformed', path: ['gates'], rule: 'dup' }])
+		expect(captureError(() => owned.qualify({ x: 1 }, mutDef))).toMatchObject({
+			code: 'DEFINITION',
+		})
+		expect(captureError(() => injected.qualify({ x: 1 }, mutDef))).toMatchObject({
+			code: 'DEFINITION',
+		})
+		const noValEngine = createReason({
+			reasoners: [createLogicalReasoner()],
+			bail: false,
+			validate: false,
+		})
+		const dupInjectedNoVal = createQualifier({ engine: noValEngine, validate: false })
+		const injectedDup = dupInjectedNoVal.qualify({ x: 1 }, mutDef)
+		expect(injectedDup.eligibility).toBe('referral')
+		expect(injectedDup.refusals).toEqual([{ cause: 'malformed', path: ['gates'], rule: 'dup' }])
+		dupInjectedNoVal.destroy()
+		noValEngine.destroy()
 
 		const nonEnum = Object.defineProperty({ id: 's1' }, 'age', { value: 30, enumerable: false })
 		const ageDef = createQualificationDefinition(
@@ -2509,5 +2520,36 @@ describe('Qualifier — what the review broke', () => {
 		owned.destroy()
 		injected.destroy()
 		engine.destroy()
+	})
+})
+
+describe('Qualifier — mutable definition #valid and #shaped cache guards', () => {
+	it('re-validates and re-checks shape when a non-frozen definition is mutated between calls', () => {
+		const pass = createLogicalDefinition('gates', 'Gates', [
+			createRule('r', [createAtom('age', 'from', 18)], createAtom('ok', 'equals', true)),
+		])
+		const counting = createCountingReason({ reasoners: [createLogicalReasoner()], bail: false })
+		const validated = createQualifier({ engine: counting })
+		const mutableValid = createQualificationDefinition('d', 'd', [pass])
+		const mutablePasses = [...mutableValid.passes]
+		const mutableDef = { id: 'd', name: 'd', passes: mutablePasses }
+		expect(validated.qualify({ age: 30 }, mutableDef).success).toBe(true)
+		expect(validated.qualify({ age: 30 }, mutableDef).success).toBe(true)
+		expect(counting.validations.count).toBe(2)
+		mutablePasses.pop()
+		expect(captureError(() => validated.qualify({ age: 30 }, mutableDef))).toMatchObject({
+			code: 'DEFINITION',
+		})
+		validated.destroy()
+
+		const unchecked = createQualifier({ validate: false })
+		const mutableShaped = { id: 'd', name: 'd', passes: [pass] }
+		expect(unchecked.qualify({ age: 30 }, mutableShaped).success).toBe(true)
+		mutableShaped.id = ''
+		expect(captureError(() => unchecked.qualify({ age: 30 }, mutableShaped))).toMatchObject({
+			code: 'DEFINITION',
+		})
+		unchecked.destroy()
+		counting.destroy()
 	})
 })

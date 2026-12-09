@@ -216,7 +216,7 @@ export class Qualifier implements QualifierInterface {
 					isRecord(definition) && isString(definition.id) ? { definition: definition.id } : {},
 				)
 			}
-			this.#valid.add(definition)
+			if (matchesFrozenTree(definition)) this.#valid.add(definition)
 		}
 		return this.#qualify(subject, definition)
 	}
@@ -357,7 +357,7 @@ export class Qualifier implements QualifierInterface {
 			if (!isQualificationDefinition(definition)) {
 				throw new QualifierError('DEFINITION', 'Qualification definition is malformed')
 			}
-			this.#shaped.add(definition)
+			if (matchesFrozenTree(definition)) this.#shaped.add(definition)
 		}
 		const admission = this.#door.admit(subject, definition.shape)
 		const admitted = admission.subject
