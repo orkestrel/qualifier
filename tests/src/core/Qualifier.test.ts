@@ -2355,10 +2355,18 @@ describe('Qualifier — what the review broke', () => {
 		)
 		const protoOwned = owned.qualify({ x: 1 }, protoDef)
 		expect(protoOwned).toEqual(injected.qualify({ x: 1 }, protoDef))
-		expect(protoOwned.eligibility).toBe('referral')
-		expect(protoOwned.refusals).toEqual([
-			{ cause: 'malformed', equation: 'e1', key: '__proto__', path: ['sym'] },
-		])
+		// @orkestrel/reason@0.0.29 stores symbolic state null-prototype, so `__proto__` is a plain
+		// own key: the pass solves, the rule reads 42 from it, and the restriction fires.
+		expect(protoOwned.success).toBe(true)
+		expect(protoOwned.refusals).toEqual([])
+		expect(protoOwned.faults).toEqual([])
+		expect(protoOwned.eligibility).toBe('ineligible')
+		expect(protoOwned.findings.map((finding) => finding.rule)).toEqual(['r1'])
+		// The `__proto__` key must stay an own data key, never reach the prototype chain.
+		expect(Object.getPrototypeOf({})).toBe(Object.prototype)
+		expect(Object.getOwnPropertyNames(Object.prototype)).not.toContain('sym')
+		expect(Reflect.get(Object.prototype, 'hit')).toBeUndefined()
+		expect(Reflect.get(Object.prototype, '42')).toBeUndefined()
 
 		const symQualDef = createQualificationDefinition('sym-root', 'SymRoot', [
 			createQuantitativeDefinition('cap', 'Cap', [
