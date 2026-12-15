@@ -154,10 +154,14 @@ export function findRule(definition: LogicalDefinition, id: string): Rule | unde
  * Projects one reason result into the internal qualification namespace.
  *
  * @remarks
- * A quantitative result contributes its numeric `value`. A logical result
- * contributes a record of its `conclusion` plus every applied rule's asserted
- * conclusion fields (`extractConclusions`). A mismatched pairing contributes
- * `false`. The projection is pure — it never mutates the subject or the result.
+ * An unsuccessful result (`!result.success`) projects `false` so failed or unread
+ * passes never populate downstream context. A quantitative result contributes its
+ * numeric `value`. A logical result projects each `'unmet'` rule's concluded fields
+ * as `false` first so any `'met'` rule asserting the same key keeps its concluded
+ * value (relying on `@orkestrel/reason` refusing literal `false` conclusions so an
+ * unfired `false` stays unambiguous), with `conclusion` written last so no rule
+ * stands in for the pass result. A mismatched pairing contributes `false`. The
+ * projection is pure — it never mutates the subject or the result.
  *
  * @param definition - The pass definition that produced the result
  * @param result - The evaluated reason result
@@ -190,6 +194,7 @@ export function reasonResultToProjection(
 	definition: QualificationPass,
 	result: ReasonResult,
 ): QualificationProjection {
+	if (!result.success) return false
 	if (definition.reasoning === 'quantitative' && result.reasoning === 'quantitative') {
 		return result.value
 	}
@@ -220,8 +225,10 @@ export function reasonResultToProjection(
 		})
 	}
 	if (definition.reasoning !== 'logical' || result.reasoning !== 'logical') return false
-	// An unfired rule's keys read false first, so a key another rule fired keeps that rule's value,
-	// and the pass's own conclusion goes last, so no rule can stand in for it.
+	if (result.conclusion === 'unread') return false
+	// An unfired ('unmet') rule's keys project false first, relying on @orkestrel/reason refusing
+	// literal false conclusions so any met rule keeps its asserted value; the pass's own conclusion
+	// goes last so no rule can stand in for it.
 	const fields = ['unmet', 'met'].flatMap((state) =>
 		result.rules
 			.filter((resolved) => resolved.state === state)
@@ -233,7 +240,7 @@ export function reasonResultToProjection(
 				)
 			}),
 	)
-	return Object.fromEntries([...fields, ['conclusion', result.conclusion === 'met']])
+	return Object.freeze(Object.fromEntries([...fields, ['conclusion', result.conclusion === 'met']]))
 }
 
 /**

@@ -374,6 +374,54 @@ describe('helpers', () => {
 			expect(Object.isFrozen(predicates)).toBe(true)
 			expect(Object.getPrototypeOf(predicates)).toBeNull()
 		})
+
+		it('projects false for failed or unread passes and preserves met override over unmet false and pass conclusion precedence', () => {
+			const conflictPass = createLogicalDefinition('multi', 'Multi', [
+				createRule('first', [createAtom('a', 'equals', 1)], createAtom('flag', 'equals', true)),
+				createRule(
+					'second',
+					[createAtom('b', 'equals', 1)],
+					createAtom('flag', 'equals', 'approved'),
+				),
+				createRule(
+					'shadow',
+					[createAtom('c', 'equals', 1)],
+					createAtom('conclusion', 'equals', true),
+				),
+			])
+			expect(
+				reasonResultToProjection(
+					gatesPass,
+					buildLogicalAnswer({ success: false, conclusion: 'unread', rules: [] }),
+				),
+			).toBe(false)
+			expect(
+				reasonResultToProjection(capPass, buildQuantitativeAnswer({ success: false, value: 500 })),
+			).toBe(false)
+			expect(
+				reasonResultToProjection(
+					conflictPass,
+					buildLogicalAnswer({
+						conclusion: 'met',
+						rules: [{ id: 'first', state: 'unmet', premises: ['unmet'], checks: [] }],
+					}),
+				),
+			).toEqual({ flag: false, conclusion: true })
+			expect(
+				reasonResultToProjection(
+					conflictPass,
+					buildLogicalAnswer({
+						conclusion: 'unmet',
+						count: 2,
+						rules: [
+							{ id: 'first', state: 'met', premises: ['met'], checks: [] },
+							{ id: 'second', state: 'unmet', premises: ['unmet'], checks: [] },
+							{ id: 'shadow', state: 'met', premises: ['met'], checks: [] },
+						],
+					}),
+				),
+			).toEqual({ flag: true, conclusion: false })
+		})
 	})
 
 	describe('mergeQualificationContext / qualificationToRecord', () => {
