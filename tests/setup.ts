@@ -39,7 +39,6 @@ import {
 	createContract,
 	isArray,
 	isObject,
-	isRecord,
 	isString,
 	literalShape,
 	numberShape,
@@ -65,7 +64,7 @@ import {
 	QUALIFICATION_EFFECTS,
 } from '@src/core'
 import { Emitter } from '@orkestrel/emitter'
-import { captureError, createRecorder } from '@orkestrel/test'
+import { captureError, collectTexts, createRecorder } from '@orkestrel/test'
 import {
 	CHECK_STATES,
 	collectVariables,
@@ -1107,22 +1106,6 @@ export const REFUSED_QUALIFICATIONS: Readonly<Record<ReasonRefusalCause, () => Q
 			}),
 	})
 
-/** Collects every string a value holds, the keys of its records included when asked. */
-export function collectTexts(
-	value: unknown,
-	keyed: boolean,
-	omitted: readonly string[] = [],
-): readonly string[] {
-	if (isString(value)) return [value]
-	if (isArray<unknown>(value)) {
-		return value.flatMap((entry) => collectTexts(entry, keyed, omitted))
-	}
-	if (!isRecord(value)) return []
-	return Object.entries(value).flatMap(([key, entry]) =>
-		omitted.includes(key) ? [] : [...(keyed ? [key] : []), ...collectTexts(entry, keyed, omitted)],
-	)
-}
-
 /**
  * Scans a qualification for a text nothing it read holds.
  *
@@ -1139,8 +1122,8 @@ export function scanOwnedTexts(run: QualifiedRun): readonly string[] {
 	const { definition, result } = run
 	const rulings = definition.rulings ?? []
 	const held = new Set([
-		...collectTexts(definition, true),
-		...collectTexts(run.subject, true),
+		...collectTexts(definition, { keyed: true }),
+		...collectTexts(run.subject, { keyed: true }),
 		...collectPlaceholders(definition).flatMap((path) => path.trim().split('.')),
 		...ELIGIBILITIES,
 		...QUALIFICATION_EFFECTS,
@@ -1156,22 +1139,18 @@ export function scanOwnedTexts(run: QualifiedRun): readonly string[] {
 			.find((ruling) => ruling.id === finding.id)
 			?.message?.replace(PLACEHOLDER, (_token, path: string) => `{{${path.trim()}}}`)
 		const text = finding.message
-			?.map((part) => (isString(part) ? part : `{{${collectTexts(part.field, false).join('.')}}}`))
+			?.map((part) => (isString(part) ? part : `{{${collectTexts(part.field).join('.')}}}`))
 			.join('')
 		return text === undefined || text === authored ? [] : [text]
 	})
 	const texts = [
-		...collectTexts(result, false, ['trace', 'faults', 'repairs', 'message']),
+		...collectTexts(result, { exclude: ['trace', 'faults', 'repairs', 'message'] }),
 		// A refusal's `message` is text, and a finding's is its parts.
-		...collectTexts(
-			result.refusals.map((refusal) => refusal.message),
-			false,
-		),
+		...collectTexts(result.refusals.map((refusal) => refusal.message)),
 		...collectTexts(
 			result.derivations.flatMap(({ refusals }) => refusals.map((refusal) => refusal.message)),
-			false,
 		),
-		...collectTexts(slots, false),
+		...collectTexts(slots),
 		...Object.keys(result.scopes),
 	]
 	return [...rebuilt, ...texts.filter((text) => !held.has(text))]

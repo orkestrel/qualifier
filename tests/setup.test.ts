@@ -179,12 +179,6 @@ describe('owned runs', () => {
 		expect(reads.calls.slice(0, 4)).toEqual([['.a'], ['.a.b'], ['.a.b.0'], ['.a']])
 	})
 
-	it('collects texts at every depth, its keys when asked, and none under an omitted key', () => {
-		const value = { a: 'x', b: [{ c: 'y' }, 1, null], trace: ['z'] }
-		expect(setup.collectTexts(value, false)).toEqual(['x', 'y', 'z'])
-		expect(setup.collectTexts(value, true, ['trace'])).toEqual(['a', 'x', 'b', 'c', 'y'])
-	})
-
 	it('creates passes a qualification definition admits', () => {
 		for (const pass of [
 			setup.createRulePass(),
